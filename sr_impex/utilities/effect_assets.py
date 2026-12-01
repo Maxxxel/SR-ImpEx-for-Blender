@@ -236,7 +236,26 @@ class EffectLibrary:
 
     def _archive_stamps(self):
         if not self.game_root or not self.use_paks:return {}
-        return {str(path):_stamp(path) for path in (self.game_root/'base'/'pak').glob('*.pak')}
+        return {str(path):_stamp(path) for path in self._archive_paths()}
+
+    def _archive_paths(self):
+        """Reuse a PAK directory listing until files are added or removed."""
+        root=self.game_root/'base'/'pak'
+        if not root.is_dir():return []
+        stamp=_stamp(root);key=str(root)
+        record=self._manifest.get('archive_directory')
+        if (isinstance(record,dict) and record.get('path')==key and record.get('stamp')==stamp
+                and isinstance(record.get('files'),list)
+                and all(isinstance(name,str) and _basename(name) and name.lower().endswith('.pak')
+                        for name in record['files'])):
+            self.cache_stats['directories_reused']+=1
+            return [root/name for name in record['files']]
+        paths=list(root.glob('*.pak'))
+        self._manifest['archive_directory']={'path':key,'stamp':stamp,
+                                              'files':sorted(path.name for path in paths)}
+        self.cache_stats['directories_scanned']+=1
+        self._dirty=True
+        return paths
 
     def _loose_index(self):
         if self._system_library:return self._system_library._loose_index()
@@ -275,7 +294,7 @@ class EffectLibrary:
         def order(path):
             digits = re.findall(r'\d+', path.stem)
             return (int(digits[-1]) if digits else 0, path.name.casefold())
-        paths = (self.game_root / 'base' / 'pak').glob('*.pak')
+        paths = self._archive_paths()
         for path in sorted(paths, key=order):
             try:
                 stamp=_stamp(path);key=str(path);self._pak_stamps[key]=stamp;record=self._manifest['paks'].get(key)

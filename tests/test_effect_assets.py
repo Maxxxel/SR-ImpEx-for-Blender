@@ -84,6 +84,19 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(lib.resolve('fire.fxb').read(),b'restored')
             self.assertEqual(lib.cache_stats['paks_parsed'],3)
 
+    def test_archive_directory_cache_detects_added_and_deleted_paks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);game=root/'game';pak=game/'base/pak';pak.mkdir(parents=True)
+            first=pak/'bf1_models01.pak';write_pak(first,{'first.drs':b'first'})
+            lib=assets.EffectLibrary(game,cache_dir=root/'cache')
+            self.assertEqual(lib.resolve('first.drs').read(),b'first')
+            second=pak/'bf1_models02.pak';write_pak(second,{'second.drs':b'second'})
+            lib.refresh()
+            self.assertEqual(lib.resolve('second.drs').read(),b'second')
+            first.unlink();lib.refresh()
+            with self.assertRaises(FileNotFoundError):lib.resolve('first.drs')
+            self.assertEqual(lib.resolve('second.drs').read(),b'second')
+
     def test_corrupt_disk_cache_recovers(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);loose=root/'assets';loose.mkdir();(loose/'fire.fxb').write_bytes(b'fx')
