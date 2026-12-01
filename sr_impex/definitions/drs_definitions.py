@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
 from struct import pack, unpack
 
-from sr_impex.core.file_io import FileReader, FileWriter
+from sr_impex.core.file_io import FileReader
 from sr_impex.definitions.base_types import BaseContainer,ExportError,Node,NodeInformation,RootNode,RootNodeInformation, _auto_wrap_all_write_methods, error_context
 from sr_impex.definitions.enums import WriteOrder, InformationIndices
 from sr_impex.definitions.fxb_definitions import FxMaster
@@ -47,6 +49,7 @@ class DRS(BaseContainer):
     effect_set: EffectSet = None
     animation_timings: AnimationTimings = None
     fx_master: "FxMaster" = None
+    locator_source_name: str = "CDrwLocatorList"
 
     def __post_init__(self):
         self.nodes = [RootNode()]
@@ -79,6 +82,7 @@ class DRS(BaseContainer):
                 break
 
     def update_offsets(self):
+        self.data_offset = 20
         for node_name in WriteOrder[self.model_type]:
             # get the right node_infortmation froms self.node_informations
             node_information = next(
@@ -94,6 +98,19 @@ class DRS(BaseContainer):
 
     def read(self, file_name: str) -> "DRS":
         reader = FileReader(file_name)
+        try:
+            return self._read_stream(reader)
+        finally:
+            reader.close()
+
+    def _read_stream(self, reader) -> "DRS":
+        # Reusing a parser must not retain nodes or locators from its last model.
+        self.nodes = [RootNode()]
+        self.node_informations = [RootNodeInformation()]
+        self.cdrw_locator_list = None
+        self.effect_set_raw=None
+        self.__dict__.pop('unsupported_effect_set_version',None)
+        self.gd_locator_list_raw = None
         (
             self.magic,
             self.number_of_models,
@@ -102,7 +119,7 @@ class DRS(BaseContainer):
             self.node_count,
         ) = unpack("iiiiI", reader.read(20))
 
-        if self.magic != -981667554 or self.node_count < 1:
+        if self.magic != -981667554 or self.chunk_file_version != 1 or self.node_count < 1:
             raise TypeError(
                 f"This is not a valid file. Magic: {self.magic}, NodeCount: {self.node_count}"
             )
@@ -125,9 +142,13 @@ class DRS(BaseContainer):
             268607026: "collision_shape_node",
             688490554: "effect_set_node",
             735146985: "cdrw_locator_list_node",
-            -196433635: "gd_locator_list_node",  # Not yet implemented
+            -196433635: "gd_locator_list_node",
             -1424862619: "fx_master_node",
         }
+        for attribute in node_information_map.values():
+            setattr(self, attribute, None)
+            if hasattr(self, attribute.removesuffix('_node')):
+                setattr(self, attribute.removesuffix('_node'), None)
 
         for _ in range(self.node_count - 1):
             node_info = NodeInformation().read(reader)
@@ -156,7 +177,7 @@ class DRS(BaseContainer):
             "collisionShape": "collision_shape_node",
             "EffectSet": "effect_set_node",
             "CDrwLocatorList": "cdrw_locator_list_node",
-            "CGdLocatorList": "gd_locator_list_node",  # Not yet implemented
+            "CGdLocatorList": "gd_locator_list_node",
             "FxMaster": "fx_master_node",
         }
 
@@ -188,6 +209,9 @@ class DRS(BaseContainer):
                 continue
 
             reader.seek(node_info.offset)
+            # Optional zero-byte entries are present in shipped BF assets.
+            # Their offset can point at the next payload, not at an OBB header.
+            if node_info.node_size==0:continue
             node_name = node_map.get(node.name, None).replace("_node", "")
             if node_map is None:
                 raise TypeError(f"Node {node.name} not found in node_map")
@@ -201,25 +225,73 @@ class DRS(BaseContainer):
                 continue
 
             if val == "CGdLocatorList":
-                # Its payload is not yet modeled. Keep it opaque rather than
-                # failing before artists can access the render geometry.
+                # Defer fallback selection until every modern node was read.
                 self.gd_locator_list_raw = reader.read(node_info.node_size)
                 if len(self.gd_locator_list_raw) != node_info.node_size:
                     raise ValueError('Truncated CGdLocatorList payload')
                 continue
 
+            if val == "CDrwLocatorList":
+                payload = reader.read(node_info.node_size)
+                stream = BytesIO(payload)
+                self.cdrw_locator_list = CDrwLocatorList().read(stream)
+                if stream.tell() != node_info.node_size:
+                    raise ValueError("Unparsed bytes in CDrwLocatorList")
+                continue
+
+            if val=='EffectSet':
+                payload=reader.read(node_info.node_size)
+                version=unpack('<H',payload[:2])[0]
+                if version not in (10,11,12):
+                    self.effect_set_raw=payload
+                    self.unsupported_effect_set_version=version
+                    continue
+                self.effect_set=EffectSet().read(BytesIO(payload))
+                continue
+
             setattr(self, node_name, globals()[val]().read(reader))
 
-        reader.close()
+        self.locator_source_name = "CDrwLocatorList"
+        if self.cdrw_locator_list is None and self.gd_locator_list_raw is not None:
+            stream = BytesIO(self.gd_locator_list_raw)
+            self.cdrw_locator_list = CDrwLocatorList().read(stream)
+            if stream.tell() != len(self.gd_locator_list_raw):
+                raise ValueError("Unparsed bytes in CGdLocatorList")
+            self.locator_source_name = "CGdLocatorList"
         return self
 
     def save(self, file_name: str):
-        writer = FileWriter(file_name)
+        # Construct and validate first; a missing resource must not truncate a file.
+        Path(file_name).write_bytes(self.to_bytes())
+
+    def to_bytes(self) -> bytes:
+        """Serialize a generated DRS using actual payload sizes on every call."""
+        writer = BytesIO()
         try:
-            # offsets
-            for ni in self.node_informations:
-                self.node_information_offset += ni.node_size
-            self.node_hierarchy_offset = self.node_information_offset + 32 + (self.node_count - 1) * 32
+            if self.model_type not in WriteOrder:
+                raise ValueError('Choose an export model type before generating a DRS')
+            if self.chunk_file_version != 1:
+                raise ValueError('Only chunk file version 1 is supported')
+            payloads = []
+            for node_name in WriteOrder[self.model_type]:
+                info = next((ni for ni in self.node_informations if ni.node_name == node_name), None)
+                if info is None:
+                    raise ValueError(f'Missing {node_name} node')
+                if node_name == 'CGeoPrimitiveContainer':
+                    info.node_size = 0
+                    continue
+                with error_context(f'{node_name}.write'):
+                    payload = BytesIO()
+                    info.data_object.write(payload)
+                    data = payload.getvalue()
+                info.node_size = len(data)
+                payloads.append(data)
+            self.node_count = len(self.node_informations)
+            if len(self.nodes) != self.node_count:
+                raise ValueError('DRS node metadata count does not match the node table')
+            self.update_offsets()
+            self.node_information_offset = self.data_offset
+            self.node_hierarchy_offset = self.node_information_offset + self.node_count * 32
 
             # header
             with error_context("DRS header"):
@@ -232,13 +304,8 @@ class DRS(BaseContainer):
                     self.node_count,
                 ))
 
-            # packets (in WriteOrder)
-            for node_name in WriteOrder[self.model_type]:
-                if node_name == "CGeoPrimitiveContainer":
-                    continue
-                node_info = next((ni for ni in self.node_informations if ni.node_name == node_name), None)
-                with error_context(f"{node_name}.write"):
-                    node_info.data_object.write(writer)
+            for payload in payloads:
+                writer.write(payload)
 
             # node infos
             for node_info in self.node_informations:
@@ -249,6 +316,7 @@ class DRS(BaseContainer):
             for node in self.nodes:
                 with error_context(f"Hierarchy node '{node.name}'.write"):
                     node.write(writer)
+            return writer.getvalue()
 
         except ExportError:
             # bubble normalized errors

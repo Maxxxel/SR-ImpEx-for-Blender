@@ -19,7 +19,23 @@ def source_payload(root,name):
     if not raw:return None
     _,_,_,_,entries=container_nodes(raw)
     entry=next((e for e in entries.values() if e[0]==name),None)
+    if entry is None and name=='CDrwLocatorList':
+        entry=next((e for e in entries.values() if e[0]=='CGdLocatorList'),None)
     return raw[entry[1]:entry[1]+entry[2]] if entry else None
+
+
+def preserve_mesh_file_layout(root,generated):
+    """Keep source schema and Point0/U/V; their downstream use is unresolved."""
+    raw=source_payload(root,'CDspMeshFile')
+    if raw is None:return generated
+    from sr_impex.definitions.mesh_definitions import CDspMeshFile
+    from copy import deepcopy
+    stream=BytesIO(raw);source=CDspMeshFile().read(stream)
+    if stream.tell()!=len(raw):raise ValueError('Cannot preserve partially parsed mesh file metadata')
+    generated.magic=source.magic;generated.zero=source.zero
+    generated.legacy_header=source.legacy_header
+    generated.some_points=deepcopy(source.some_points)
+    return generated
 
 
 def factories():
@@ -75,7 +91,9 @@ def preserve_opaque_nodes(raw,root):
     present={entry[0] for entry in current.values()}
     additions={}
     for index,(name,start,length) in entries.items():
-        if name not in ('CGdLocatorList','FxMaster') or name in present:continue
+        legacy_effect=(name=='EffectSet' and length>=2 and
+            unpack_from('<H',source,start)[0] not in (10,11,12) and not root.get('EffectSetJSON'))
+        if not legacy_effect and (name not in ('CGdLocatorList','FxMaster') or name in present):continue
         parent,_,children,flags=unpack_from('<4i',source,table+index*32+16)
         if parent!=0 or children!=0 or flags!=0:
             raise ValueError(f'Cannot safely preserve this {name} hierarchy; export is stopped')
@@ -87,6 +105,12 @@ def preserve_metadata(root,name,updated,rig=None,bone_map=None):
     """Merge represented edits; source versions, extra markers and IK survive."""
     raw=source_payload(root,name)
     if raw is None:return updated
+    if name=='EffectSet':
+        from struct import unpack_from
+        if unpack_from('<H',raw)[0] not in (10,11,12):
+            # Untouched legacy graphs remain opaque; a saved new EffectSet
+            # explicitly replaces that unsupported legacy graph.
+            return updated
     original=validate_payload(name,raw)
     from sr_impex.utilities import drs_utility as du
     from sr_impex.utilities.building_export import merge_editor_changes
@@ -96,9 +120,25 @@ def preserve_metadata(root,name,updated,rig=None,bone_map=None):
     if not key:return updated
     before=root.get('_bmg_original_'+key)
     current=root.get(key)
-    if not current or (before and json.loads(current)==json.loads(before)):return original
+    ik_represented=False
+    ik_changed=False
+    if name=='AnimationSet' and rig is not None:
+        from sr_impex.blender.editors.ik_atlas_editor import has_authoring_data
+        ik_represented=has_authoring_data(rig)
+        if ik_represented:
+            ik_changed=([payload_bytes(a) for a in original.ik_atlases] !=
+                        [payload_bytes(a) for a in updated.ik_atlases])
+    if not current or (before and json.loads(current)==json.loads(before)):
+        if name=='AnimationSet' and rig is not None:
+            original.uk_ints=list(updated.uk_ints);original.uk_len=len(updated.uk_ints)//3
+        if ik_changed:
+            original.ik_atlases=updated.ik_atlases
+            original.atlas_count=len(original.ik_atlases)
+            if original.ik_atlases:original.has_atlas=max(1,original.has_atlas)
+        return original
     if name=='AnimationSet':
         baseline=du.create_animation_set('model',rig,bone_map or {},{key:before or '{}'})
+        if ik_represented:baseline.ik_atlases=original.ik_atlases
         return merge_editor_changes(original,baseline,updated)
     if name=='AnimationTimings':
         baseline=du.blob_to_animationtimings(json.loads(before or '{}'))

@@ -111,7 +111,7 @@ def ensure_environment_sampling(material,image,use_normal):
 
 
 def surface_group():
-    name = 'SR DRS Material Switch v8'
+    name = 'SR DRS Material Switch v10'
     tree = bpy.data.node_groups.get(name)
     if tree is not None: return tree
     tree = bpy.data.node_groups.new(name,'ShaderNodeTree'); tree[MARKER] = VERSION
@@ -125,6 +125,7 @@ def surface_group():
     colors['Masked Color']=(1.,1.,1.,1.)
     colors['Vertex Color']=(1.,1.,1.,1.)
     colors['Volume Color']=(.6,.7,.8,1.)
+    colors['Volume Density Map']=(1.,1.,1.,1.)
     for key,value in colors.items(): socket(tree,key,'NodeSocketColor',value)
     values = {'Color Alpha':1., 'Parameter Alpha':0., 'Fluid Alpha':1., 'Refraction Alpha':0.,
         'Use Parameter Map':0., 'Use Separate Maps':0., 'Use Normal Map':0., 'Use Flow':0.,
@@ -134,9 +135,12 @@ def surface_group():
         'Specular Scale':1.5, 'Saturation':1., 'Scratch':0., 'Scratch Alpha':1.,
         'Refraction Scale':1., 'Preview IOR':1.03, 'Separate Mode':0.}
     values['Volume Density']=0.
+    values['Volume Density Influence']=0.
     values['Volume Emission']=0.
     values['Use Masked Color']=0.
     values['Use Texture Alpha']=0.
+    values['Use Alpha Mask']=0.
+    values['Mask Alpha']=1.
     values['Texture Alpha Factor']=1.
     values['Use Vertex Color']=0.
     values['Vertex Alpha']=1.
@@ -248,6 +252,8 @@ def surface_group():
     alpha=g.math('MULTIPLY',alpha,g.mix(p['Use Texture Alpha'],1.,texture_alpha,
                                       'Textured material alpha'),'Textured opacity')
     alpha=g.mix(p['Decal'],alpha,p['Color Alpha'],'Optional decal alpha')
+    alpha=g.math('MULTIPLY',alpha,g.mix(p['Use Alpha Mask'],1.,p['Mask Alpha'],
+                                      'Billboard optional mask alpha'),'Billboard masked opacity')
     transparent=g.node('ShaderNodeBsdfTransparent','Cutout transparent')
     final=g.node('ShaderNodeMixShader','Alpha output');g.plug(alpha,final.inputs[0])
     g.plug(transparent.outputs[0],final.inputs[1]);g.plug(refract.outputs[0],final.inputs[2])
@@ -256,7 +262,14 @@ def surface_group():
     g.plug(final.outputs[0],volume_surface.inputs[1]);g.plug(transparent.outputs[0],volume_surface.inputs[2])
     g.plug(volume_surface.outputs[0],out.inputs['Surface'])
     volume=g.node('ShaderNodeVolumePrincipled','Volumetric fog approximation')
-    g.plug(p['Volume Color'],volume.inputs['Color']);g.plug(p['Volume Density'],volume.inputs['Density'])
+    density_map=g.node('ShaderNodeSeparateColor','Fog density map red channel')
+    g.plug(p['Volume Density Map'],density_map.inputs[0])
+    density_factor=g.node('ShaderNodeMath','Fog density map influence');density_factor.operation='MULTIPLY_ADD'
+    g.plug(density_map.outputs['Red'],density_factor.inputs[0])
+    g.plug(p['Volume Density Influence'],density_factor.inputs[1])
+    g.plug(g.math('SUBTRACT',1.,p['Volume Density Influence']),density_factor.inputs[2])
+    g.plug(g.math('MULTIPLY',p['Volume Density'],density_factor.outputs[0]),volume.inputs['Density'])
+    g.plug(p['Volume Color'],volume.inputs['Color'])
     g.plug(p['Volume Color'],volume.inputs['Emission Color']);g.plug(p['Volume Emission'],volume.inputs['Emission Strength'])
     g.plug(volume.outputs[0],out.inputs['Volume'])
     contribution=g.mix(1.,(0,0,0,1),p['Refraction Color'],'Refraction filter')

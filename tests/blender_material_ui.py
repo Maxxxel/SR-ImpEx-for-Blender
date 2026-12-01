@@ -17,7 +17,7 @@ class Layout:
     def label(self,**kwargs):pass
     def prop(self,data,key,**kwargs):
         assert hasattr(data,key),(data,key)
-        self.log.append(('prop',getattr(data,'name',''),key,kwargs.get('index')))
+        self.log.append(('prop',getattr(data,'name',''),key,kwargs.get('index'),kwargs.get('text')))
     def operator(self,*args,**kwargs):
         self.log.append(('operator',args[0]));return SimpleNamespace()
 def draw():
@@ -32,6 +32,8 @@ param.image=bpy.data.images.new('UI par',width=1,height=1);param.enabled=True
 editor.sync_material(mat,obj)
 before=[(r.identifier,r.value,r.enabled) for r in s.scalars]
 log=draw()
+assert any(x[0]=='prop' and x[2]=='bit_20' and x[4]=='DisableReceiveShadows (engine effect unverified)' for x in log)
+assert any(x[0]=='prop' and x[2]=='bit_21' and x[4]=='EnableSHLighting (engine effect unverified)' for x in log)
 assert ('panel','sr_material_preview') not in log
 assert ('operator','drs.add_wind_modifier') not in log
 assert ('operator','drs.screen_refraction_preview') not in log

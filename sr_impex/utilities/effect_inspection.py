@@ -43,5 +43,6 @@ def inspect_effect(master):
                 'children':[visit(e) for e in element.children]}
     tree = [visit(e) for e in master.special_effect.children]
     return {'name':master.name,'length':master.length,'play_length':master.play_length,
+            'controller': {'skeleton': master.skeleton_file, 'animation': master.animation_file},
             'element_counts':dict(counts),'elements':tree,
             'preview_status':'Inspection only; this report does not claim render support'}

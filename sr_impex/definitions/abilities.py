@@ -487,22 +487,16 @@ additional_abilities: Dict[str, Dict[str, Any]] = {
             },
         ],
     },
-    "DisableTower (NOT IMPLEMENTED)": {
-        # "description": "An animation for units that disable towers.",
-        # "components": [
-        #     {"role": "DisableTowerCast", "vis_job_id": 167},
-        #     {"role": "DisableTowerResolve", "vis_job_id": 168},
-        #     {"role": "DisableTowerCastAir", "vis_job_id": 183},
-        #     {"role": "DisableTowerResolveAir", "vis_job_id": 184},
-        # ],
-        # "timings": [
-        #     {
-        #         "animation_type": "CastResolve",
-        #         "tag_id": 33,
-        #         "is_enter_mode": 0,
-        #         "links_to_roles": ["DisableTowerCast"],
-        #     }
-        # ],
+    "DisableTower": {
+        "description": "Cast and recovery animations for the DisableTower gameplay action.",
+        "components": [
+            {"role": "DisableTowerCastGround", "vis_job_id": 167},
+            {"role": "DisableTowerResolveGround", "vis_job_id": 168},
+            {"role": "DisableTowerCastAir", "vis_job_id": 183},
+            {"role": "DisableTowerResolveAir", "vis_job_id": 184},
+        ],
+        "timings": [{"animation_type": "CastResolve", "tag_id": 33,
+                     "is_enter_mode": 0, "links_to_roles": ["DisableTowerCastGround"]}],
     },
     "PowerSteal": {
         "description": "An animation for units that steal power.",
@@ -1371,3 +1365,32 @@ additional_abilities: Dict[str, Dict[str, Any]] = {
         ],
     },
 }
+
+# Additional mappings matched to the active BattleForge JobMap. These are
+# animation slots; the matching gameplay ability must already exist.
+additional_abilities.update({
+    "Talk": {
+        "description": "Looping talk animation used by a matching game action.",
+        "components": [{"role": "Talk", "vis_job_id": 24}],
+    },
+    "ChainInsectRay": {
+        "description": "Cast and recovery animations for ChainInsectRay.",
+        "components": [{"role": "ChainInsectRayCast", "vis_job_id": 245},
+                       {"role": "ChainInsectRayResolve", "vis_job_id": 246}],
+        "timings": [{"animation_type": "CastResolve", "tag_id": 120,
+                     "is_enter_mode": 0, "links_to_roles": ["ChainInsectRayCast"]}],
+    },
+    "WormMovement Hack": {
+        "description": "Cast and recovery slots for the WormMovement Hack game action.",
+        "components": [{"role": "WormMovementHackCast", "vis_job_id": 255},
+                       {"role": "WormMovementHackResolve", "vis_job_id": 256}],
+        "timings": [{"animation_type": "CastResolve", "tag_id": 125,
+                     "is_enter_mode": 0, "links_to_roles": ["WormMovementHackCast"]}],
+    },
+    "TombOfDeath": {
+        "description": "Start, loop and end slots for TombOfDeath. Timing generation is not verified; check the game setup",
+        "components": [{"role": "TombOfDeathStart", "vis_job_id": 299},
+                       {"role": "TombOfDeathLoop", "vis_job_id": 300},
+                       {"role": "TombOfDeathEnd", "vis_job_id": 301}],
+    },
+})

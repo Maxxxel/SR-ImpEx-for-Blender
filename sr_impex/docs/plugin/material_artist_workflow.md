@@ -1,7 +1,7 @@
 # Default Material Guide
 
-Use this guide to set up **Default** materials in Blender 5. Other material
-types are covered in the [advanced reference](advanced_shading_guide.md).
+Use this guide to set up **Default** materials in Blender 5. For cutouts,
+smooth transparency and flowing surfaces, see the [Shading Recipes](advanced_shading_guide.md).
 
 ## 1. Open the Material Editor
 
@@ -26,6 +26,7 @@ it to include it. You do not need to connect shader nodes or change image settin
 | **FluidMap** | The moving color layer for effects such as lava, usually `_flu`. |
 | **EnvironmentMap** | A reflection cubemap. Optional; see reflections below. |
 | **RefractionParamMap** | A distortion texture for the view behind the model. Optional. |
+| **DistortionParamMap** | A separate distortion effect driven by the map's alpha gradients. Optional. |
 | **ScratchMap** | A texture whose alpha controls the scratch darkening effect. Optional. |
 
 Leave unused maps disabled. For imported models, keep the original slot assignments;
@@ -102,14 +103,14 @@ setup; check the edges in the Map Editor.
 ## 4. Adjust the appearance
 
 Open **Material Parameters** and enable the values you want to export.
-Only controls relevant to your setup appear in Artist View. Numeric sliders
-stop at the supported minimum and maximum; you do not need to manage range
-warnings.
+Only controls relevant to your setup appear in Artist View. Where a parameter
+has a defined range, its control limits the value automatically.
 
 - **Saturation:** lower it to reduce color intensity.
 - **SpecularScale (approx.):** adjusts highlight strength. Blender previews an
   approximation, so check the final result in the Map Editor.
 - **Scratch:** controls darkening from ScratchMap alpha. It needs a ScratchMap.
+- **Distortion Mesh Scale (approx.):** moves the distortion effect away from the surface. Assign a DistortionParamMap to show this control.
 - **Smoothness, Metalness, Reflectivity, Emissivity:** available in Scalar values
   mode. With maps enabled, edit the corresponding map channels instead.
 
@@ -128,6 +129,8 @@ To adjust the movement, open **Flow — Speed and Direction** and enable
 - **Pattern Scale:** the size of the flow pattern.
 
 Leave Custom Flow Settings off to use the engine defaults. This does not disable flow.
+
+[![Default Material Editor showing texture slots and custom flow speed and direction](../assets/images/guides/editors/material.png)](../assets/images/guides/editors/material.png)
 
 ### Bending in the wind
 
@@ -154,20 +157,31 @@ if you need to author the texture channels yourself.
 
 ## 5. Check the whole model
 
-Open **DRS Editor > Render Setup** and click **Add Render**. This adds lights,
-a camera and a ground setup around the whole model in your current scene.
-The setup includes a Sun (**Warm daylight**), a sky fill light and a world
-background. Switch the viewport shading to **Rendered**. Press **Space** for flow
-and wind.
+1. Open **DRS Editor → Render Setup**.
+2. Keep **Environment: Forge**, then click **Add Render**.
+3. Switch to **Rendered** shading. Press **Space** for flow and wind.
+
+The camera frames the whole model in your current scene. **Forge** uses the
+installed Forge's sunlight, sky/ground light colors and terrain texture.
+Enable **Forge Props** to add a crystal behind the model, then click
+**Update Render**. The render collection is excluded from export.
+
+**Sun Rays** adds soft, Forge-textured shafts with an animated cloud mask.
+Toggle it, then click **Update Render**. Press **Space** to animate the mask.
+Rays are enabled by default in Forge mode and do not affect exported models.
+
+Set **Skylords Reborn Folder** in the add-on preferences to load Forge resources.
+If they are unavailable, the preview uses **Studio** lighting and tells you.
 
 **Exposure** in Render Setup adjusts overall brightness. The default is **0**;
 **1** makes the whole image twice as bright, including glowing textures. It
 does not add a missing light. For stronger directional light, adjust the Sun's
 Energy in Blender's Light Data Properties.
 
-![Nomad model preview rendered in Blender](../assets/images/guides/default-nomad-preview.png)
+[![Forge lighting and ground around a model in Blender](../assets/images/guides/editors/forge-render.png)](../assets/images/guides/editors/forge-render.png)
 
-*Example Blender preview. The Map Editor remains the final check for game lighting and effects.*
+*Blender render using Forge resources. Check the final result in the Map Editor;
+Blender's shaders, ambient lighting and post-processing can differ from the game.*
 
 Export a test, import it again, and check it in the Map Editor before sharing it.
 
@@ -182,6 +196,5 @@ Export a test, import it again, and check it in the Map Editor before sharing it
 | Rendered view is dark | Use Add Render to add lighting. |
 | Blender and game look different | Compare in the Map Editor; lighting, reflections and refraction have preview limits. |
 
-Need raw records, channel evidence or export-only parameters? Open the
-[advanced material reference](advanced_shading_guide.md). You do not need
-Debug View for the normal workflow.
+Use the [Shading Recipes](advanced_shading_guide.md) for smooth transparency
+and the limits of other material types.

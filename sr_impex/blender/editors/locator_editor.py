@@ -117,7 +117,7 @@ def _find_armature(col: bpy.types.Collection) -> Optional[bpy.types.Object]:
         return None
     def visit(c: bpy.types.Collection) -> Optional[bpy.types.Object]:
         for o in c.objects:
-            if o.type == "ARMATURE" and "Control_Rig" not in o.name:
+            if o.type == "ARMATURE" and "Control_Rig" not in o.name and not o.get('_sr_bmg_pose_instance'):
                 return o
         for ch in c.children:
             a = visit(ch)
@@ -134,7 +134,7 @@ def _find_game_orientation(root: bpy.types.Collection) -> Optional[bpy.types.Obj
 
     def visit(c: bpy.types.Collection) -> Optional[bpy.types.Object]:
         for o in c.objects:
-            if o.name == target_name:
+            if o.name.startswith(target_name):
                 return o
         for ch in c.children:
             r = visit(ch)
@@ -146,7 +146,7 @@ def _find_game_orientation(root: bpy.types.Collection) -> Optional[bpy.types.Obj
 
 
 def _ensure_locators_collection(root: bpy.types.Collection) -> bpy.types.Collection:
-    col = root.children.get(SLOCATORS_COLLECTION_NAME)
+    col = next((c for c in root.children if c.name.startswith(SLOCATORS_COLLECTION_NAME)), None)
     if not col:
         col = bpy.data.collections.new(SLOCATORS_COLLECTION_NAME)
         root.children.link(col)
@@ -173,14 +173,15 @@ def _write_blob(col: bpy.types.Collection, blob: Dict) -> None:
 def _bone_name_from_index(arm: bpy.types.Object, idx: int) -> str:
     if not arm or idx is None or idx < 0:
         return ""
-    bones = arm.data.bones
-    return bones[idx].name if idx < len(bones) else ""
+    from sr_impex.utilities.drs_utility import create_bone_map
+    return next((name for name, record in create_bone_map(arm).items() if record['id'] == idx), '')
 
 
 def _bone_index_from_name(arm: bpy.types.Object, name: str) -> int:
     if not arm or not name:
         return -1
-    return arm.data.bones.find(name)
+    from sr_impex.utilities.drs_utility import create_bone_map
+    return create_bone_map(arm).get(name, {}).get('id', -1)
 
 
 def _iter_locator_objects(root: bpy.types.Collection) -> List[bpy.types.Object]:
@@ -279,6 +280,8 @@ def apply_blob_to_scene(root: bpy.types.Collection, only_uid=None) -> None:
     arm = _find_armature(root)
     dst_col = _ensure_locators_collection(root)
     go = _find_game_orientation(root)  # default parent for non-bone locators
+    from sr_impex.blender.model_size import helper as size_helper
+    placement_parent=size_helper(root) or go
 
     for entry in blob["locators"]:
         if only_uid is not None and entry.get('uid')!=only_uid:continue
@@ -312,20 +315,23 @@ def apply_blob_to_scene(root: bpy.types.Collection, only_uid=None) -> None:
             # Parent to bone, set LOCAL transform (bone space)
             obj.parent = arm
             obj.parent_type = "BONE"
-            obj.parent_bone = _bone_name_from_index(arm, bone_id)
-            obj.matrix_parent_inverse.identity()
+            obj.parent_bone = entry.get('bone_name','') if entry.get('bone_name','') in arm.data.bones else _bone_name_from_index(arm, bone_id)
+            # Blender's bone parent origin is at the tail. Engine joint
+            # matrices use the joint origin; do not add the display bone length.
+            bone=arm.data.bones.get(obj.parent_bone)
+            obj.matrix_parent_inverse=Matrix.Translation((0.,-bone.length,0.)) if bone else Matrix.Identity(4)
             obj.location = Vector(pos)
             obj.rotation_mode = "QUATERNION"
             obj.rotation_quaternion = _m3_from_list(r9).to_quaternion()
         else:
             # Non-bone: parent to GameOrientation and APPLY its rotation (Y-up -> Z-up)
-            if go:
-                obj.parent = go
+            if placement_parent:
+                obj.parent = placement_parent
                 obj.parent_type = "OBJECT"
                 obj.parent_bone = ""
                 obj.matrix_parent_inverse.identity()
                 # Desired world is GO * (game-space matrix)
-                obj.matrix_world = go.matrix_world @ mw
+                obj.matrix_world = placement_parent.matrix_world @ mw
             else:
                 obj.parent = None
                 obj.matrix_world = mw
@@ -341,6 +347,8 @@ def update_blob_from_scene(root: bpy.types.Collection, add_new: bool = True) -> 
     blob = _read_blob(root)
     # arm = _find_armature(root)
     go = _find_game_orientation(root)
+    from sr_impex.blender.model_size import helper as size_helper
+    placement_parent=size_helper(root) or go
 
     by_uid: Dict[str, Dict] = {
         e.get("uid", ""): e for e in blob["locators"] if e.get("uid")
@@ -381,6 +389,7 @@ def update_blob_from_scene(root: bpy.types.Collection, add_new: bool = True) -> 
         ):
             # Bone-local -> store LOCAL (bone space)
             entry["bone_id"] = int(_bone_index_from_name(obj.parent, obj.parent_bone))
+            entry['bone_name']=obj.parent_bone
             entry["pos"] = list(obj.location)
             entry["rot3x3"] = _flatten_m3(obj.matrix_basis.to_3x3())
         else:
@@ -388,9 +397,10 @@ def update_blob_from_scene(root: bpy.types.Collection, add_new: bool = True) -> 
             # Preserve use_parent_minus_two setting when syncing from scene
             use_minus_two = entry.get("use_parent_minus_two", entry.get('bone_id')==-2)
             entry["bone_id"] = -2 if use_minus_two else -1
-            if go and obj.parent == go:
+            entry.pop('bone_name',None)
+            if placement_parent:
                 # Remove GO rotation: game_mw = GO^-1 * world
-                mw_game = go.matrix_world.inverted() @ obj.matrix_world
+                mw_game = placement_parent.matrix_world.inverted() @ obj.matrix_world
             else:
                 mw_game = obj.matrix_world
             entry["pos"] = list(mw_game.translation)
@@ -456,8 +466,14 @@ def blob_to_cdrw(blob: Dict) -> CDrwLocatorList:
             file_name=file_name,
             uk_int=int(e.get("uk_int", -1)),
             class_type=LocatorClass.get(class_id, "Unknown"),
+            legacy_file_name=e.get("legacy_file_name", ""),
         )
         sls.append(sl)
+    # New artist edits must never be silently lost in a legacy record layout.
+    if any(sl.uk_int != -1 for sl in sls): ver = max(ver, 5)
+    if any(sl.file_name for sl in sls): ver = max(ver, 4)
+    if any(sl.bone_id != -1 for sl in sls): ver = max(ver, 3)
+    if any(sl.class_id != 0 for sl in sls): ver = max(ver, 2)
     return CDrwLocatorList(magic=0, version=ver, length=len(sls), slocators=sls)
 
 
@@ -498,6 +514,7 @@ class LocatorItemPG(bpy.types.PropertyGroup):
             "type_name": LocatorClass.get(int(self.class_id), "Unknown"),
             "file": self.file or "",
             "bone_id": int(self.bone_id),
+            "bone_name": self.parent_bone if self.attachment_mode=='BONE' else '',
             "uk_int": int(self.uk_int),
             "rot3x3": list(self.rot3x3),
             "pos": list(self.pos),
@@ -515,7 +532,7 @@ class LocatorItemPG(bpy.types.PropertyGroup):
         self.bone_id = int(-1 if bone_raw is None else bone_raw)
 
         self.parent_bone = (
-            _bone_name_from_index(arm, self.bone_id)
+            (d.get('bone_name') if d.get('bone_name','') in arm.data.bones else _bone_name_from_index(arm, self.bone_id))
             if (arm and self.bone_id >= 0)
             else ""
         )
@@ -607,7 +624,8 @@ def _draw_fx_tools(layout,item):
     row.operator('drs.effect_build_preview',text='Update Preview',icon='FILE_REFRESH').source='LOCATOR'
     row.operator('drs.effect_clear_preview',text='',icon='X')
     options=layout.row(align=True)
-    options.prop(state,'preview_audio',text='Audio')
+    from sr_impex.blender.effect_preview import draw_preview_switches
+    draw_preview_switches(layout,_state().model)
     options.prop(state,'preview_live',text='Live Update')
     model=_state().model
     if (model and effects._live_target==(bpy.context.scene.as_pointer(),model.as_pointer())
@@ -853,6 +871,7 @@ class DRS_OT_LocatorSaveItem(bpy.types.Operator):
                 parent=int(bone_idx) if bone_idx>=0 else -2 if it.use_parent_minus_two else -1
                 changed_parent=parent!=e.get('bone_id',-1)
                 e['bone_id']=parent
+                e['bone_name']=it.parent_bone if parent>=0 else ''
                 if changed_parent:
                     e["pos"] = [0.0, 0.0, 0.0]
                     e["rot3x3"] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]

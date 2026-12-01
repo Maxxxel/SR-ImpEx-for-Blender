@@ -28,8 +28,8 @@ def payload_bytes(value):
 def container_nodes(source):
     if len(source) < 20:
         raise ValueError("Truncated resource container")
-    magic, _, table, hierarchy, count = unpack("<i4I", source[:20])
-    if (magic != -981667554 or count < 1 or table < 20 or
+    magic, version, table, hierarchy, count = unpack("<i4I", source[:20])
+    if (magic != -981667554 or version != 1 or count < 1 or table < 20 or
             table + 32 * count > len(source) or not 20 <= hierarchy < len(source)):
         raise ValueError("Invalid resource container header")
     reader = BytesIO(source)
@@ -48,6 +48,60 @@ def container_nodes(source):
             raise ValueError("Resource payload is outside the file")
         entries[index] = (node.name, start, length)
     return table, hierarchy, count, reader.tell(), entries
+
+
+def preserve_node_texts(target, source):
+    """Copy authoring texts by full node path, without copying old tree indices.
+
+    New exports rebuild offsets and hierarchy. Texts belong to a particular path,
+    so similarly named geometry/primitive children must not be conflated.
+    """
+    def read_metadata(data):
+        table, at, count, end, entries = container_nodes(data)
+        stream = BytesIO(data); stream.seek(at)
+        root = RootNode().read(stream)
+        nodes = [Node().read(stream) for _ in range(count - 1)]
+        parents = {index: unpack('<i', data[table + index * 32 + 16:
+                                         table + index * 32 + 20])[0] for index in entries}
+        paths = {0: ()}
+        by_index = {node.info_index: node for node in nodes}
+        def path(index, visiting):
+            if index in paths:
+                return paths[index]
+            if index in visiting or index not in by_index:
+                raise ValueError('Invalid resource hierarchy while preserving node texts')
+            paths[index] = path(parents[index], visiting | {index}) + (by_index[index].name,)
+            return paths[index]
+        grouped = {}
+        for node in nodes:
+            grouped.setdefault(path(node.info_index, set()), []).append(node)
+        return table, at, end, entries, root, nodes, grouped
+
+    _, _, _, _, source_root, _, originals = read_metadata(source)
+    table, at, end, entries, root, nodes, current = read_metadata(target)
+    root.key, root.name = source_root.key, source_root.name
+    for path, matching in current.items():
+        old = originals.get(path, [])
+        # Ambiguous duplicate paths stay untouched instead of guessing ownership.
+        if len(old) == len(matching) == 1:
+            matching[0].description = old[0].description
+    metadata = BytesIO(); root.write(metadata)
+    for node in nodes:
+        node.write(metadata)
+    delta = len(metadata.getvalue()) - (end - at)
+    if any(size and start < end and start + size > at for _, start, size in entries.values()):
+        raise ValueError('Resource payload overlaps node texts')
+    if table < end and table + 32 * (len(nodes) + 1) > at:
+        raise ValueError('Resource table overlaps node texts')
+    def relocate(offset):
+        return offset + delta if offset >= end else offset
+    result = bytearray(target[:at] + metadata.getvalue() + target[end:])
+    new_table = relocate(table)
+    result[8:12] = pack('<I', new_table)
+    for index, (_, start, _) in entries.items():
+        offset = new_table + index * 32 + 8
+        result[offset:offset + 4] = pack('<I', relocate(start))
+    return bytes(result)
 
 
 def replace_payloads(source, replacements):

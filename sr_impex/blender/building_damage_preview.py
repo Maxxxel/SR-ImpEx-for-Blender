@@ -25,10 +25,15 @@ class Preview:
     def __init__(self,context,model,library):
         from sr_impex.utilities.building_export import create_grid,state_collections,STATE_ID
         self.scene=context.scene;self.model=model;self.grid=create_grid(model)
+        from sr_impex.blender.building_placement import ensure
+        from sr_impex.blender.model_size import factor
+        ensure(model,self.grid)
+        self.grid.module_distance*=factor(model)
         self.states=state_collections(model);self.library=library
         self.cells=[i for i,m in enumerate(self.grid.mesh_modules) if m.has_mesh_set]
         if not self.cells:raise ValueError('This building has no occupied cells')
         self.fx={};self.active={};self.materials={};self.slots=[];self.warnings=set()
+        self.resources={};self.surfaces={}
         self.visibility=[];self.markers=[];self.groups={}
         self.start=float(self.scene.frame_current)+self.scene.frame_subframe
         self.fps=self.scene.render.fps/self.scene.render.fps_base
@@ -80,8 +85,8 @@ class Preview:
         from sr_impex.blender.effect_surfaces import snapshot
         from sr_impex.blender.effect_physics import bake
         from sr_impex.blender.effect_glow import enable
-        session=fx.Session(self.scene,self.model,self.library,self.start,self.start+20*self.fps,audio=False)
-        session.base_matrix=session.base_matrix@Matrix.Rotation(math.radians(self.grid.grid_rotation),4,'Y')
+        session=fx.Session(self.scene,self.model,self.library,self.start,self.start+20*self.fps,
+                           audio=False,resources=self.resources)
         session.report_name='Building Damage Preview — '+self.model.name+' / '+str(label)
         session.collection[TAG]=True
         self.fx[label]=session
@@ -100,10 +105,15 @@ class Preview:
                     for item in session.items[first:]:
                         if item.kind=='Physic':item.physics_no_piece_collision=True
             except (OSError,ValueError) as exc:session.warn(f'Building effect {name}: {exc}')
-        session.surface=snapshot(context,session.warn,exclude=self.model.all_objects)
-        session.terrain_surface=session.surface
+        if any(item.kind in ('Physic','Decal','StaticDecal') for item in session.items):
+            if 'terrain' not in self.surfaces:
+                self.surfaces['terrain']=snapshot(context,self.warn,exclude=self.model.all_objects)
+            session.surface=self.surfaces['terrain']
+            session.terrain_surface=session.surface
         if any(item.kind=='StaticDecal' for item in session.items):
-            session.static_surface=snapshot(context,session.warn)
+            if 'static' not in self.surfaces:
+                self.surfaces['static']=snapshot(context,self.warn)
+            session.static_surface=self.surfaces['static']
         # Keep the cache bounded while covering the longest loaded resource.
         duration=max([5.]+[event[2] for event in session.events])
         session.frame_end=self.start+min(100.,duration)*self.fps
@@ -118,7 +128,7 @@ class Preview:
             meshset=self.grid.mesh_modules[cell].state_based_mesh_set
             if meshset is None:continue
             place=self.grid.cell_placement(cell)
-            transform=Matrix.Translation(Vector(place['translation']))@Matrix.Rotation(math.radians(place['rotation_degrees']),4,'Y')
+            transform=Matrix.Translation(Vector(place['translation']))@Matrix.Rotation(-math.radians(place['rotation_degrees']),4,'Y')
             hit=transform@Matrix.Translation(Vector(place['effect_offset']))
             for state in (0,2,3):
                 record=next((s for s in meshset.mesh_states if s.state_id==state),None)
@@ -146,8 +156,10 @@ class Preview:
         states=damage_states(self.cells,value)
         now=(self.scene.frame_current+self.scene.frame_subframe-self.start)/self.fps
         active={('crush' if value>=1. else 'ambient'),*states.items()}
+        changed=[]
         for label,session in self.fx.items():
             enabled=label in active
+            if restart or session.enabled!=enabled:changed.append(session)
             if enabled and (restart or not session.enabled):session.time_offset=now
             session.enabled=enabled
         for cell,state in states.items():
@@ -157,8 +169,13 @@ class Preview:
         self.active=states
         for copy in self.materials.values():
             node=copy.node_tree.nodes.get('DRS_Engine_Group')
-            if node:node.inputs['Scratch'].default_value=scratch_factor(value)
-        for session in self.fx.values():
+            if node:
+                socket=node.inputs['Scratch'];factor=scratch_factor(value)
+                if abs(socket.default_value-factor)>1e-7:socket.default_value=factor
+        # A slider drag within the same cell state only changes Scratch. The
+        # regular frame handler advances active FX; do not resimulate their
+        # sprites/debris here unless the state actually switched or replayed.
+        for session in changed:
             session.update_animation();session.update()
 
     def report(self):

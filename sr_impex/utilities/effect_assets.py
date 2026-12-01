@@ -40,6 +40,17 @@ def virtual_path(value):
     return '/'.join(p for p in parts if p not in ('','.')).casefold()
 
 
+def package_directory(source):
+    """Find the portable resource folder, including from nested meshes/ resources."""
+    if not source:return None
+    path=Path(source.source if isinstance(source,Asset) else source).resolve()
+    for parent in path.parents:
+        if parent.name.casefold()=='additionalfiles':return parent
+        folder=parent/'AdditionalFiles'
+        if folder.is_dir():return folder
+    return None
+
+
 @dataclass(frozen=True)
 class Asset:
     name: str
@@ -68,6 +79,25 @@ class Asset:
             temporary = path.with_suffix(path.suffix + '.tmp')
             temporary.write_bytes(self.read())
             temporary.replace(path)
+        return path
+
+    def copy_to(self, path):
+        """Materialize a named mesh dependency, refreshing edited loose/PAK data.
+
+        A DRS hash alone cannot invalidate its external DDS dependencies. Keep
+        their source identity/stamp beside the disposable preview copy instead.
+        """
+        path=Path(path)
+        signature=[str(self.source),self.offset,self.size,_stamp(self.source)]
+        record=path.with_name(path.name+'.sr-asset.json')
+        try:
+            saved=json.loads(record.read_text(encoding='utf8'))
+            if saved['source']==signature and path.stat().st_size==saved['size']:return path
+        except (OSError,ValueError,TypeError,KeyError):pass
+        data=self.read();path.parent.mkdir(parents=True,exist_ok=True)
+        temporary=path.with_name(path.name+'.tmp')
+        temporary.write_bytes(data);temporary.replace(path)
+        record.write_text(json.dumps({'source':signature,'size':len(data)}),encoding='utf8')
         return path
 
 
@@ -107,10 +137,13 @@ def pak_entries(path):
 
 class EffectLibrary:
     """Lazy, persistent metadata index; no archive contents are extracted upfront."""
-    def __init__(self, game_root='', effects_folder='', use_paks=True,cache_dir=None):
+    def __init__(self, game_root='', effects_folder='', use_paks=True,cache_dir=None,package_source=None):
         self.game_root = Path(game_root).resolve() if game_root else None
         self.effects_folder = Path(effects_folder).resolve() if effects_folder else None
         self.use_paks = use_paks
+        self.package_source=package_source
+        self._packages={}
+        self._system_library=None
         self._loose = None
         self._packed = None
         self.errors = []
@@ -145,8 +178,22 @@ class EffectLibrary:
                 if temporary and temporary.exists():temporary.unlink(missing_ok=True)
             except OSError:pass
 
+    def with_source(self,source):
+        """Share indexed system resources while keeping the selected package scoped."""
+        import copy
+        result=copy.copy(self);result.package_source=source;result._asset_lists={}
+        result._system_library=self._system_library or self
+        return result
+
     def refresh(self,force=False):
         """Validate metadata lazily on next operation; never called on frames/draws."""
+        for package in self._packages.values():
+            previous=package._loose;package.refresh(force)
+            if package._loose is not previous:self._asset_lists.clear()
+        if self._system_library:
+            previous=self._system_library._loose;self._system_library.refresh(force)
+            if force or self._system_library._loose is not previous:self._asset_lists.clear()
+            return
         if not force:
             try:
                 loose_valid=self._loose is None or all(_stamp(Path(path))==stamp for path,stamp in self._directory_stamps.items())
@@ -192,6 +239,7 @@ class EffectLibrary:
         return {str(path):_stamp(path) for path in (self.game_root/'base'/'pak').glob('*.pak')}
 
     def _loose_index(self):
+        if self._system_library:return self._system_library._loose_index()
         if self._loose is not None:
             return self._loose
         self._loose = {}
@@ -215,6 +263,7 @@ class EffectLibrary:
         return self._loose
 
     def _pak_index(self):
+        if self._system_library:return self._system_library._pak_index()
         if self._packed is not None:
             return self._packed
         self._packed = {}
@@ -269,11 +318,34 @@ class EffectLibrary:
 
     def resolve(self, name, relative_to=None):
         key = virtual_path(name)
+        folder=package_directory(relative_to) or package_directory(self.package_source)
+        package=None
+        if folder:
+            package=self._packages.get(str(folder))
+            if package is None:
+                package=EffectLibrary(effects_folder=str(folder),use_paks=False)
+                self._packages[str(folder)]=package
+            index=package._loose_index()
+            qualified=''
+            if isinstance(relative_to,Asset):
+                qualified=str(PurePosixPath(virtual_path(relative_to.name)).parent/key)
+            else:
+                parent=Path(relative_to) if relative_to else None
+                if parent:
+                    parts=parent.as_posix().split('/')
+                    at=next((i for i,p in enumerate(parts) if p.casefold()=='bf1'),None)
+                    if at is not None:qualified=str(PurePosixPath('/'.join(parts[at:])).parent/key)
+            for candidate in (qualified,key):
+                if candidate and candidate in index:return index[candidate]
         if relative_to:
             parent = relative_to.source if isinstance(relative_to, Asset) else Path(relative_to)
             nearby = parent.parent / key
             if nearby.is_file():
                 return Asset(key, nearby)
+        if package:
+            found=package._match(package._loose_index(),key)
+            if found:return found
+        if relative_to:
             if isinstance(relative_to, Asset):
                 qualified = str(PurePosixPath(virtual_path(relative_to.name)).parent / key)
                 loose = self._loose_index()
@@ -289,13 +361,17 @@ class EffectLibrary:
         found = self._match(self._pak_index(), key)
         if found:
             return found
-        raise FileNotFoundError(f'Resource not found: {name}. Set the Effects Folder or Skylords Reborn Folder in add-on preferences.')
+        raise FileNotFoundError(f'Resource not found: {name}. Checked AdditionalFiles beside the model, local references and configured game files. Restore the missing file or set the Skylords Reborn Folder in add-on preferences.')
 
     def assets(self, extensions=None):
         key=frozenset(extensions) if extensions is not None else None
         if key in self._asset_lists:return list(self._asset_lists[key])
         entries = dict(self._pak_index())
         entries.update(self._loose_index())
+        folder=package_directory(self.package_source)
+        if folder:
+            if str(folder) not in self._packages:self._packages[str(folder)]=EffectLibrary(effects_folder=str(folder),use_paks=False)
+            entries.update(self._packages[str(folder)]._loose_index())
         result=sorted((a for k,a in entries.items() if extensions is None or _extension(k) in extensions), key=lambda a:a.name.casefold())
         self._asset_lists[key]=result
         return list(result)

@@ -52,7 +52,8 @@ def _wrap_write_method(cls):
 def _auto_wrap_all_write_methods(module_globals: dict):
     """Find all classes defined in this module and wrap their write methods."""
     for _name, obj in list(module_globals.items()):
-        if isinstance(obj, type) and hasattr(obj, "write") and callable(getattr(obj, "write")):
+        if (isinstance(obj, type) and obj.__module__ == module_globals.get("__name__")
+                and hasattr(obj, "write") and callable(getattr(obj, "write"))):
             _wrap_write_method(obj)
 
 
@@ -175,31 +176,51 @@ class CMatCoordinateSystem:
         return self.matrix.size() + self.position.size()
 
 
+def _read_node_text(file: BinaryIO) -> str:
+    """Chunk metadata stores byte lengths, including any embedded/trailing NULs."""
+    header = file.read(4)
+    if len(header) != 4:
+        raise ValueError("Truncated node text length")
+    length, = unpack("<I", header)
+    raw = file.read(length)
+    if len(raw) != length:
+        raise ValueError("Truncated node text")
+    return raw.decode("utf-8", errors="surrogateescape")
+
+
+def _node_text(value: str) -> bytes:
+    return value.encode("utf-8", errors="surrogateescape")
+
+
+def _write_node_text(file: BinaryIO, value: str) -> int:
+    raw = _node_text(value)
+    file.write(pack("<I", len(raw)))
+    file.write(raw)
+    return len(raw)
+
+
 @dataclass(eq=False, repr=False)
 class RootNode:
     identifier: int = 0
     unknown: int = 0
     length: int = field(default=9, init=False)
     name: str = "root node"
+    key: str = ""  # First string; name is the root's second text for compatibility.
 
     def read(self, file: BinaryIO) -> "RootNode":
-        self.identifier, self.unknown, self.length = unpack("iii", file.read(12))
-        self.name = file.read(self.length).decode("utf-8").strip("\x00")
+        self.identifier, = unpack("<I", file.read(4))
+        self.key = _read_node_text(file)
+        self.name = _read_node_text(file)
+        self.unknown, self.length = len(_node_text(self.key)), len(_node_text(self.name))
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(
-            pack(
-                f"iii{self.length}s",
-                self.identifier,
-                self.unknown,
-                self.length,
-                self.name.encode("utf-8"),
-            )
-        )
+        file.write(pack("<I", self.identifier))
+        self.unknown = _write_node_text(file, self.key)
+        self.length = _write_node_text(file, self.name)
 
     def size(self) -> int:
-        return calcsize(f"iii{self.length}s")
+        return 12 + len(_node_text(self.key)) + len(_node_text(self.name))
 
 
 @dataclass(eq=False, repr=False)
@@ -208,28 +229,26 @@ class Node:
     length: int = field(default=0, init=False)
     name: str = ""
     zero: int = 0
+    description: str = ""  # Second length-prefixed text, not padding.
 
     def __post_init__(self):
-        self.length = len(self.name)
+        self.length = len(_node_text(self.name))
 
     def read(self, file: BinaryIO) -> "Node":
-        self.info_index, self.length = unpack("ii", file.read(8))
-        self.name = (
-            unpack(f"{self.length}s", file.read(calcsize(f"{self.length}s")))[0]
-            .decode("utf-8")
-            .strip("\x00")
-        )
-        self.zero = unpack("i", file.read(4))[0]
+        self.info_index, = unpack("<I", file.read(4))
+        self.name = _read_node_text(file)
+        self.description = _read_node_text(file)
+        self.length = len(_node_text(self.name))
+        self.zero = len(_node_text(self.description))
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("i", self.info_index))
-        file.write(pack("i", self.length))
-        file.write(pack(f"{self.length}s", self.name.encode("utf-8")))
-        file.write(pack("i", self.zero))
+        file.write(pack("<I", self.info_index))
+        self.length = _write_node_text(file, self.name)
+        self.zero = _write_node_text(file, self.description)
 
     def size(self) -> int:
-        return 8 + calcsize(f"{self.length}s") + 4
+        return 12 + len(_node_text(self.name)) + len(_node_text(self.description))
 
 
 @dataclass(eq=False, repr=False)
@@ -302,6 +321,15 @@ class BaseContainer:
     nodes: List[Union[RootNode, Node]] = field(default_factory=lambda: [RootNode()])
     node_informations: List[Union[NodeInformation, RootNodeInformation]] = field(default_factory=lambda: [RootNodeInformation()])
     model_type: str = None
+
+    @property
+    def chunk_file_version(self) -> int:
+        """Verified header word; historical number_of_models remains an API alias."""
+        return self.number_of_models
+
+    @chunk_file_version.setter
+    def chunk_file_version(self, value: int) -> None:
+        self.number_of_models = value
 
     def is_collision_primitive_child(self, info_index: int) -> bool:
         """Distinguish primitive, geometry and OBB children with the same node name."""

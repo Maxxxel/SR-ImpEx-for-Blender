@@ -18,12 +18,52 @@ from mathutils import Matrix, Vector, Quaternion, Euler
 
 from sr_impex.definitions.fxb_definitions import _element_type_map
 from sr_impex.utilities.effect_inspection import read_effect
-from sr_impex.utilities.effect_tracks import TrackSet, choose_variant, fade_value, node_active
+from sr_impex.utilities.effect_tracks import TrackSet, choose_variant, fade_value, node_active, billboard_uvs
 from sr_impex.utilities.effect_audio import load_audio,pitch_wave
 from sr_impex.utilities.effect_particles import SfpRamps
 
 OWNER='_sr_fx_preview'
 SESSIONS={}
+
+
+def preview_visible(model):
+    return getattr(model,'sr_fx_visible',True)
+
+
+def preview_audible(model):
+    return preview_visible(model) and getattr(model,'sr_fx_sound',True)
+
+
+def apply_preview_switches(scene,model):
+    """Mute only owned cues and hide cached FX; never touch the model animation."""
+    visible=preview_visible(model);audible=preview_audible(model)
+    for collection in scene.collection.children_recursive:
+        if collection.get(OWNER) and collection.get('_sr_fx_model')==model.name:
+            collection.hide_viewport=not visible;collection.hide_render=not visible
+    if scene.sequence_editor:
+        for strip in scene.sequence_editor.strips:
+            if strip.get(OWNER) and strip.get('_sr_fx_model')==model.name:strip.mute=not audible
+    for session in list(SESSIONS.values()):
+        if session.scene==scene and session.model==model:
+            session.collection.hide_viewport=not visible;session.collection.hide_render=not visible
+            session.collection['_sr_fx_model']=model.name
+            for strip in session.strips:
+                try:
+                    strip['_sr_fx_model']=model.name;strip.mute=not (audible and session.enabled)
+                except ReferenceError:pass
+            if visible:session.update_animation();session.update()
+
+
+def _preview_switch_changed(model,context):
+    for scene in bpy.data.scenes:apply_preview_switches(scene,model)
+
+
+def draw_preview_switches(layout,model):
+    if model is None:return
+    row=layout.row(align=True)
+    row.prop(model,'sr_fx_visible',text='Effects',icon='HIDE_OFF' if model.sr_fx_visible else 'HIDE_ON',toggle=True)
+    sound=row.row(align=True);sound.enabled=model.sr_fx_visible
+    sound.prop(model,'sr_fx_sound',text='Sound',icon='OUTLINER_DATA_SPEAKER' if model.sr_fx_sound else 'SPEAKER',toggle=True)
 
 
 class NoPreviewResources(ValueError):
@@ -34,10 +74,13 @@ class NoPreviewResources(ValueError):
 def _rotation(tracks,time,duration,kind):
     from bisect import bisect_right
     from sr_impex.utilities.effect_tracks import address_time,components
+    if any(getattr(track,'quaternion_keys',False) for track in tracks.groups.get(1,())):
+        from sr_impex.utilities.effect_rotation import group_value
+        return Quaternion(group_value(tracks,time,duration)).conjugated()
     # 10DF0790 is shared by these quaternion consumers. SFP/trail nodes
     # instead receive vector rotation data and must keep vector interpolation.
     if kind not in ('AnimatedMesh','AnimatedMeshMaterial','Emitter','Light','Effect',
-                    'EffectMesh','MeshMaterial','Satellite','WaterDecal'):
+                    'EffectMesh','MeshMaterial','Satellite','WaterDecal','Master'):
         return Euler(tracks.value(1,time,(0.,0.,0.),duration),'XYZ').to_quaternion()
     result=Quaternion()
     for track in tracks.groups.get(1,[]):
@@ -59,10 +102,17 @@ def _rotation(tracks,time,duration,kind):
     # Converting Euler to a matching quaternion alone misses this final step.
     return result.conjugated()
 
+
+def _rotation_basis(tracks,time,duration,kind):
+    if any(getattr(track,'quaternion_keys',False) for track in tracks.groups.get(1,())):
+        from sr_impex.utilities.effect_rotation import group_value,matrix_rows
+        return Matrix(matrix_rows(group_value(tracks,time,duration)))
+    return _rotation(tracks,time,duration,kind).to_matrix()
+
 # Explicit limits, not invented equivalence with the game's renderer.
 CAPABILITIES={
  'Light':'Animated point light; Blender energy calibration is approximate',
- 'Billboard':'Textured camera-facing quad, alpha/color/scale and atlas; blend/shader approximation',
+ 'Billboard':'Camera-facing quad, independent alpha mask, alpha/color/scale, UV offset/zoom and atlas; blend/shader approximation',
  'Effect':'Nested resources and graph transforms; advanced source/target links incomplete',
  'EffectMesh':'DRS mesh/material preview and transform tracks',
  'MeshMaterial':'Whole-resource MAT override and supported DRS shader parameter curves',
@@ -86,7 +136,8 @@ CAPABILITIES={
 }
 
 USED_TRACKS={
- 'Light':{0,1,4,9,40},'Billboard':{0,1,2,4,5,8,24,52,53,59},
+ 'Master':{0,1,2,3},
+ 'Light':{0,1,4,9,40},'Billboard':{0,1,2,4,5,8,24,52,53,59,185,186},
  'SfpSystem':{0,1,5,6,8,51,59,97,98,*range(113,125)},
  'SfpEmitter':{0,1,24,41,42,99,100,101,102,103,104,105,106,108,109,111,112,
                129,130,131,132,133,134,135,137,145,146,147,148},
@@ -135,6 +186,7 @@ class Visual:
     legacy_samples: object=None
     fades: list=field(default_factory=list)
     bone_target: object=None
+    controller_target: object=None
     animation: object=None
     material_bindings: list=field(default_factory=list)
     system: object=None
@@ -155,7 +207,7 @@ class Visual:
 
 
 class Session:
-    def __init__(self,scene,model,library,frame_start,frame_end,seed=0,audio=True):
+    def __init__(self,scene,model,library,frame_start,frame_end,seed=0,audio=True,resources=None):
         self.scene=scene;self.model=model;self.library=library
         obj=bpy.context.active_object;layer=bpy.context.view_layer.active_layer_collection
         self.selection_context=(obj.as_pointer() if obj else 0,layer.collection.as_pointer())
@@ -166,13 +218,27 @@ class Session:
         scene.render.use_lock_interface=True
         self.seed=seed;self.audio=audio
         self.cache=Path(bpy.utils.user_resource('DATAFILES',path='sr_impex/effect_preview',create=True))
-        self.collection=bpy.data.collections.new('Effect Preview â€” '+model.name)
+        self.collection=bpy.data.collections.new('Effect Preview — '+model.name)
         self.collection[OWNER]=True
         self.collection['_sr_fx_model']=model.name
         scene.collection.children.link(self.collection)
-        self.items=[];self.events=[];self.strips=[];self.images={};self.masters={}
+        # One build may contain many independent cell/state sessions. Share
+        # decoded resources, never live objects, materials, rigs or Actions.
+        # The build owns this cache, so rebuilding always reads edited assets.
+        self.resources=resources if resources is not None else {}
+        from .external_resources import ResourceLibrary
+        if not isinstance(library,ResourceLibrary):
+            if 'owned_library' not in self.resources:self.resources['owned_library']=ResourceLibrary(library,bpy.context,model)
+            self.library=self.resources['owned_library']
+        self.items=[];self.events=[];self.strips=[]
+        self.images=self.resources.setdefault('images',{})
+        self.masters=self.resources.setdefault('masters',{})
+        self.controllers=[]
+        self.controller_resources=self.resources.setdefault('controller_resources',{})
+        self.controller_animations=self.resources.setdefault('controller_animations',{})
+        self.event_targets={}
         self.persistent={}
-        self.baking=False;self.motion_times=None;self.motion={}
+        self.baking=False;self._bake_time=None;self.motion_times=None;self.motion={}
         self.sprite_budget=8192
         self.surface=None
         self.terrain_surface=None
@@ -183,9 +249,11 @@ class Session:
         self.locator_blob=None
         self.enabled=True;self.time_offset=0.;self._last_enabled=None
         self.warnings=set();self.counts={};self.created=0
-        self.anchor=next((o for o in model.all_objects if o.name.startswith('GameOrientation')),None)
+        from sr_impex.blender.building_placement import GRID
+        self.anchor=next((o for o in model.objects if o.get(GRID)),None) or next((o for o in model.all_objects if o.name.startswith('GameOrientation')),None)
         self.base_matrix=self.anchor.matrix_world.copy() if self.anchor else Matrix.Identity(4)
-        self.report_name='Effect Preview Report â€” '+model.name
+        if self.anchor and self.anchor.get(GRID):self.base_matrix=self.source_matrix(self.base_matrix)
+        self.report_name='Effect Preview Report — '+model.name
 
     def view_matrix(self):
         if not bpy.app.is_job_running('RENDER') and bpy.context.screen:
@@ -196,6 +264,25 @@ class Session:
         return self.scene.camera.matrix_world if self.scene.camera else Matrix.Identity(4)
 
     def warn(self,text):self.warnings.add(str(text))
+
+    def source_matrix(self,matrix):
+        # Model Size is baked into geometry/joint distances on export; it is
+        # not the external entity/FX size factor. Retain native FX dimensions.
+        from sr_impex.blender.model_size import factor
+        scale=factor(self.model)
+        if scale==1.:return matrix
+        result=matrix.copy()
+        for row in range(3):
+            for col in range(3):result[row][col]/=scale
+        return result
+
+    def parent_world(self,obj,worlds):
+        """Resolve generated intermediate anchors without a depsgraph-frame lag."""
+        cached=worlds.get(obj.as_pointer())
+        if cached is not None:return cached
+        if obj.get(OWNER) and obj.parent and not obj.constraints:
+            return self.parent_world(obj.parent,worlds)@obj.matrix_basis
+        return obj.matrix_world
 
     def source_slot(self,name):
         # SetSrcSlot (10DFA970) explicitly recognizes these attachment names.
@@ -214,12 +301,16 @@ class Session:
         values=record.get('rot3x3',[1,0,0,0,1,0,0,0,1])
         local=Matrix((values[:3],values[3:6],values[6:9])).to_4x4()
         local.translation=Vector(record.get('pos',(0.,0.,0.)))
-        rig=next((obj for obj in self.model.all_objects if obj.type=='ARMATURE'),None)
+        rig=next((obj for obj in self.model.all_objects if obj.type=='ARMATURE' and not obj.get('_sr_bmg_pose_instance')),None)
         if rig and record.get('bone_id',-1)>=0:
             from sr_impex.blender.editors.locator_editor import _bone_name_from_index
             bone=_bone_name_from_index(rig,int(record['bone_id']))
             if bone:return rig,bone,local
-        return (self.anchor,None,local) if self.anchor else (None,None,self.base_matrix@local)
+        from sr_impex.blender.model_size import helper
+        target=_new_object(self.collection,'FX source slot anchor',parent=helper(self.model) or self.anchor)
+        if target.parent:target.matrix_basis=local
+        else:target.matrix_world=self.base_matrix@local
+        return target,None,Matrix.Identity(4)
 
     def resolve(self,name,source,folder=''):
         if folder=='textures' and name and not Path(name).suffix:
@@ -278,16 +369,55 @@ class Session:
         obj.data.materials.append(material)
         return color,alpha
 
+    def billboard_mask(self,visual,name,source):
+        """Slot 1 masks alpha, using full-quad UVs independent of slot 0's atlas.
+
+        CFxNodeBillboard::SetAdditionalResourceName (10DF2E00) enables
+        UseAlphaMask. Billboard SM4 VS20/PS228 use separate corner UVs
+        and multiply mask.a * color.a * tint.a; mask RGB is unused.
+        Feed the existing alpha node so blend and glow use the mask too.
+        """
+        if not name:return
+        try:
+            image=self.texture_image(name,source)
+            if image is None:raise ValueError('texture could not be loaded')
+        except (OSError,ValueError) as exc:
+            self.warn(f'Billboard alpha mask "{name}": {exc}; preview uses the primary texture only')
+            return
+        mesh=visual.geometry.data;base=mesh.uv_layers.active
+        mask=mesh.uv_layers.new(name='FX Billboard Mask')
+        for item,co in zip(mask.data,((0,0),(1,0),(1,1),(0,1))):item.uv=co
+        mesh.uv_layers.active_index=mesh.uv_layers.find(base.name);base.active_render=True
+        tree=visual.geometry.data.materials[0].node_tree;n=tree.nodes;l=tree.links
+        uv=n.new('ShaderNodeUVMap');uv.uv_map=base.name;uv.name='FX Billboard Atlas UV'
+        if visual.shader.inputs[1].is_linked:
+            primary=visual.shader.inputs[1].links[0].from_node
+            l.new(uv.outputs['UV'],primary.inputs['Vector'])
+        uv=n.new('ShaderNodeUVMap');uv.uv_map=mask.name;uv.name='FX Billboard Mask UV'
+        tex=n.new('ShaderNodeTexImage');tex.image=image;tex.name='FX Billboard Alpha Mask'
+        l.new(uv.outputs['UV'],tex.inputs['Vector'])
+        multiply=n.new('ShaderNodeMath');multiply.operation='MULTIPLY';multiply.name='FX Billboard Masked Alpha'
+        multiply.inputs[0].default_value=visual.alpha.inputs[0].default_value
+        if visual.alpha.inputs[0].is_linked:
+            l.new(visual.alpha.inputs[0].links[0].from_socket,multiply.inputs[0])
+        l.new(tex.outputs['Alpha'],multiply.inputs[1]);l.new(multiply.outputs[0],visual.alpha.inputs[0])
+
     def master(self,asset):
         key=(str(asset.source),asset.name)
         if key not in self.masters:
             if Path(asset.name).suffix.lower()=='.xml':
                 from sr_impex.utilities.effect_xml import read_building_effect
-                self.masters[key]=read_building_effect(asset.read(),self.warn)
-            else:self.masters[key]=read_effect(asset.read())
-        return self.masters[key]
+                warnings=set()
+                value=read_building_effect(asset.read(),warnings.add)
+            else:
+                warnings=set();value=read_effect(asset.read())
+            self.masters[key]=(value,warnings)
+        value,warnings=self.masters[key]
+        self.warnings.update(warnings)
+        return value
 
     def elapsed(self):
+        if self._bake_time is not None:return self._bake_time
         return (self.scene.frame_current+self.scene.frame_subframe-self.frame_start)/self.fps-self.time_offset
 
     def sound(self,name,start,source=None,volume=1.,seed=0,pitch_shift=None):
@@ -319,6 +449,7 @@ class Session:
             strip[OWNER]=True
             if strip.sound not in prior_sounds:strip.sound[OWNER]=True
             strip['_sr_fx_model']=self.model.name
+            strip.mute=not preview_audible(self.model)
             strip.volume=max(0.,volume*cue.volume)
             strip['_sr_fx_base_volume']=strip.volume
             self.strips.append(strip)
@@ -328,6 +459,7 @@ class Session:
                     next_frame=strip.frame_final_end
                     strip=strips.new_sound('FX Preview '+name,str(path),channel,next_frame)
                     strip[OWNER]=True;strip['_sr_fx_model']=self.model.name
+                    strip.mute=not preview_audible(self.model)
                     if strip.sound not in prior_sounds:strip.sound[OWNER]=True
                     strip.volume=max(0.,volume*cue.volume);strip['_sr_fx_base_volume']=strip.volume
                     self.strips.append(strip);created.append(strip)
@@ -343,7 +475,8 @@ class Session:
         if key in stack or len(stack)>=16:raise ValueError(f'Nested FX cycle/depth limit: {name}')
         master=self.master(asset)
         root=_new_object(self.collection,'FX '+name,parent=parent)
-        if parent is None:root.matrix_world=self.base_matrix@Matrix.Translation(Vector(offset))
+        from sr_impex.blender.model_size import factor
+        if parent is None:root.matrix_world=self.base_matrix@Matrix.Translation(Vector(offset)*factor(self.model))
         else:root.location=offset
         root['_sr_fx_offset']=list(offset)
         duration=max(float(master.play_length),float(master.length))
@@ -352,8 +485,23 @@ class Session:
             # rather than being discarded after a single scene frame.
             duration=max(1/self.fps,(self.frame_end-self.frame_start)/self.fps-start)
         self.events.append((root,start,duration,linked and parent is None))
+        # Preserve the event placement anchor; master TRS is a separate layer.
+        master_root=_new_object(self.collection,'FX Master '+name,parent=root)
+        master_tracks=TrackSet(master,self.warn)
+        master_visual=Visual(master,master_root,master_tracks,start,duration,kind='Master')
+        master_visual.graph_parent=root
+        if getattr(master,'tracks',None):self.items.append(master_visual)
+        from sr_impex.blender.effect_controller import load as load_controller
+        controller=None
+        try:
+            controller=load_controller(self,master,asset,master_root,master_tracks,start,duration)
+        except (OSError,ValueError,TypeError) as exc:
+            self.warn(f'FX controller {name}: {exc}')
+        if controller:
+            self.controllers.append(controller)
+            if not getattr(master,'tracks',None):self.items.append(master_visual)
         for element in master.special_effect.children:
-            self.add_element(element,root,asset,start,duration,stack+(key,))
+            self.add_element(element,master_root,asset,start,duration,stack+(key,),controller=controller)
         return root
 
     def add_persistent(self):
@@ -369,25 +517,31 @@ class Session:
                 matrix=Matrix((values[0:3],values[3:6],values[6:9])).to_4x4()
                 matrix.translation=Vector(locator.get('pos',(0,0,0)))
                 bone_id=int(locator.get('bone_id',-1))
-                rig=next((o for o in self.model.all_objects if o.type=='ARMATURE'),None)
+                rig=next((o for o in self.model.all_objects if o.type=='ARMATURE' and not o.get('_sr_bmg_pose_instance')),None)
                 if rig and bone_id>=0:
                     from sr_impex.blender.editors.locator_editor import _bone_name_from_index
                     bone=_bone_name_from_index(rig,bone_id)
                     if bone:
                         target.parent=rig;target.parent_type='BONE';target.parent_bone=bone
+                        target.matrix_parent_inverse=Matrix.Translation((0.,-rig.data.bones[bone].length,0.))
                         target.matrix_basis=matrix
                     else:target.matrix_world=self.base_matrix@matrix
-                else:target.matrix_world=self.base_matrix@matrix
+                else:
+                    from sr_impex.blender.model_size import helper
+                    parent=helper(self.model) or self.anchor
+                    if parent:target.parent=parent;target.matrix_basis=matrix
+                    else:target.matrix_world=self.base_matrix@matrix
             first=len(self.items)
             try:
                 root=self.add_effect(locator['file'],0.)
-                constraint=root.constraints.new('COPY_TRANSFORMS');constraint.target=target
+                self.event_targets[root.as_pointer()]=target
+                root.matrix_world=self.source_matrix(target.matrix_world)
                 fades=[]
                 self.persistent.setdefault(Path(locator['file']).name.casefold(),[]).append(fades)
                 for item in self.items[first:]:item.fades=fades
             except (ValueError,OSError) as exc:self.warn(exc)
 
-    def add_element(self,element,parent,asset,start,duration,stack,system=None):
+    def add_element(self,element,parent,asset,start,duration,stack,system=None,controller=None):
         self.created+=1
         if self.created>2048:raise ValueError('Effect preview exceeds the 2048-node safety budget')
         kind=_element_type_map[element.element_type_header].__name__
@@ -402,19 +556,24 @@ class Session:
         self.items.append(visual)
         payload=getattr(element,kind.lower())
         link=element.node_link
+        if controller and link.parent!='Source' and link.slot not in ('','None'):
+            bone=controller.bones.get(link.slot)
+            if bone:
+                visual.controller_target=(controller,bone);obj.parent=None
+            else:self.warn(f'FX controller joint not found: {link.slot}')
         if link.parent=='Source' and link.slot not in ('','None'):
             if link.slot in ('Origin','Health Bar','Projectile Spawn'):
                 visual.slot_target=self.source_slot(link.slot)
                 if visual.slot_target:obj.parent=None
             else:
                 from sr_impex.utilities.skeleton_metadata import SOURCE_NAME
-                for rig in (o for o in self.model.all_objects if o.type=='ARMATURE'):
+                for rig in (o for o in self.model.all_objects if o.type=='ARMATURE' and not o.get('_sr_bmg_pose_instance')):
                     bone=rig.pose.bones.get(link.slot) or next((b for b in rig.pose.bones
                         if b.bone.get(SOURCE_NAME)==link.slot),None)
                     if bone:
                         visual.bone_target=(rig,bone.name);obj.parent=None;break
                 if not visual.bone_target:self.warn(f'FX source bone not found: {link.slot}')
-        if link.destination_slot not in ('','None') or link.floor or link.aim or link.span or link.locator or link.world:
+        if not visual.controller_target and (link.destination_slot not in ('','None') or link.floor or link.aim or link.span or link.locator or link.world):
             self.warn('Some FX source/target, floor, aim, span or locator links are not reproduced')
         if kind=='Light':
             light=bpy.data.lights.new('FX '+element.name,'POINT');light[OWNER]=True
@@ -425,6 +584,9 @@ class Session:
             texture=(getattr(payload,'texture_one',None) or getattr(payload,'color_texture',None)
                      or getattr(payload,'texture',None) or getattr(payload,'decal_file',None))
             visual.shader,visual.alpha=self.material(visual.geometry,None if kind=='WaterDecal' else texture,asset)
+            if kind=='Billboard':
+                visual.geometry.data.uv_layers.active.name='FX Billboard Atlas'
+                self.billboard_mask(visual,getattr(payload,'texture_two',''),asset)
             if kind in ('StaticDecal','Decal','WaterDecal'):
                 from sr_impex.blender.effect_decals import prepare
                 prepare(visual)
@@ -441,7 +603,6 @@ class Session:
                     except Exception as fallback:
                         self.warn(f'WaterDecal texture: {fallback}');visual.alpha.inputs[0].default_value=0.
             if kind!='Billboard':self.warn(CAPABILITIES[kind])
-            if getattr(payload,'texture_two',''):self.warn('Secondary billboard texture composition is not reproduced')
         elif kind=='Sound':
             visual.audio_strips=self.sound(payload.sound_file,start,asset,1.,self.seed+self.created) or []
         elif kind=='Effect':
@@ -479,7 +640,7 @@ class Session:
             from sr_impex.blender.effect_glow import prepare_visual
             prepare_visual(self,visual)
         for child in element.children:
-            self.add_element(child,obj,asset,start,duration,stack,system)
+            self.add_element(child,obj,asset,start,duration,stack,system,controller)
 
     def mesh(self,visual,payload,source):
         from sr_impex.definitions.drs_definitions import DRS
@@ -488,28 +649,42 @@ class Session:
         name=(getattr(payload,'mesh_file','') or getattr(payload,'mesh_material_file','')
               or getattr(payload,'physic_file',''))
         asset=self.resolve(name,source,'meshes')
-        raw=asset.read();drs=DRS().read(raw)
-        if visual.kind=='Physic':
+        meshes=self.resources.setdefault('meshes',{})
+        key=(str(asset.source),asset.name,str(source))
+        if key not in meshes:
             from sr_impex.utilities.resource_container import container_nodes
+            raw=asset.read();drs=DRS().read(raw)
             names={entry[0] for entry in container_nodes(raw)[-1].values()}
-            if 'PhysicInertia' not in names:
+            folder=self.cache/'meshes'/hashlib.sha256(raw).hexdigest()
+            folder.mkdir(parents=True,exist_ok=True)
+            warnings=set()
+            for mesh in drs.cdsp_mesh_file.meshes:
+                for texture in mesh.textures.textures:
+                    if not texture.name:continue
+                    try:
+                        filename=texture.name if Path(texture.name).suffix else texture.name+'.dds'
+                        try:tex=self.library.resolve(filename,asset)
+                        except (FileNotFoundError,ValueError):tex=self.resolve(filename,source,'textures')
+                        target=folder/virtual_path(filename)
+                        before=target.stat().st_mtime_ns if target.is_file() else None
+                        tex.copy_to(target)
+                        if before!=target.stat().st_mtime_ns:
+                            # Blender may retain a loaded DDS across rebuilds.
+                            # Refresh that image when its external dependency
+                            # changed, without touching an artist's dirty paint.
+                            for image in bpy.data.images:
+                                if (image.filepath and not image.is_dirty and
+                                        Path(bpy.path.abspath(image.filepath))==target):image.reload()
+                    except (OSError,ValueError) as exc:warnings.add(str(exc))
+            meshes[key]=(drs,folder,'PhysicInertia' in names,warnings)
+        drs,folder,has_inertia,warnings=meshes[key]
+        self.warnings.update(warnings)
+        if visual.kind=='Physic':
+            if not has_inertia:
                 # ConstructData leaves +7C null; CPhyObject::Init constructs
                 # CPhyInertia, whose inverse inertia defaults to (1,1,1).
                 visual.physics_inverse_inertia=(1.,1.,1.)
             else:self.warn('Explicit PhysicInertia payload is not evaluated by the preview yet')
-        folder=self.cache/'meshes'/hashlib.sha256(raw).hexdigest()
-        folder.mkdir(parents=True,exist_ok=True)
-        for mesh in drs.cdsp_mesh_file.meshes:
-            for texture in mesh.textures.textures:
-                if not texture.name:continue
-                try:
-                    try:tex=self.library.resolve(texture.name,asset)
-                    except (FileNotFoundError,ValueError):tex=self.resolve(texture.name,source,'textures')
-                    filename=texture.name if Path(texture.name).suffix else texture.name+'.dds'
-                    target=folder/virtual_path(filename)
-                    target.parent.mkdir(parents=True,exist_ok=True)
-                    if not target.is_file():target.write_bytes(tex.read())
-                except (OSError,ValueError) as exc:self.warn(exc)
         rig=None
         animation_name=getattr(payload,'animation_file','')
         if animation_name:
@@ -519,7 +694,7 @@ class Session:
             if rig is None:raise ValueError('Animated effect mesh has no skeleton')
             rig[OWNER]=True;rig.data[OWNER]=True;rig.parent=visual.obj;rig.hide_select=True
             for collection in rig.users_collection:collection[OWNER]=True
-            ska_asset=self.library.resolve(animation_name,source)
+            ska_asset=self.resolve(animation_name,source,'meshes')
             ska=SKA().read(str(ska_asset.materialize(self.cache)))
             # The import name is unique to this generated rig. Never reuse or
             # delete an artist's identically named Action.
@@ -549,8 +724,10 @@ class Session:
 
     def update_animation(self):
         # Set NLA time before Blender evaluates the armature, including seeks.
+        if not self.baking and not preview_visible(self.model):return
         if not self.enabled and not self.baking:return
         time=self.elapsed()
+        for controller in self.controllers:controller.update(time)
         for item in self.items:
             if item.animation:
                 rig,strip,ska=item.animation
@@ -560,6 +737,17 @@ class Session:
                 value=float(item.tracks.value(3,t,0.,item.duration))
                 if item.kind=='AnimatedMesh':value=max(0.,min(1.,value))
                 strip.strip_time=value*ska.frame_length
+
+    def _static_attachment_scene(self):
+        """Conservative fast path: no time-dependent Blender transforms.
+
+        FX tracks are evaluated by update() directly. Armatures, constraints,
+        drivers and Actions still need Blender's evaluated timeline instead.
+        Inspect the whole scene because attachment targets can live elsewhere.
+        """
+        if self.scene.animation_data:return False
+        return not any(obj.type=='ARMATURE' or obj.animation_data or obj.constraints or obj.rigid_body
+                       for obj in self.scene.objects)
 
     def bake_motion(self):
         """Snapshot history once; timeline playback never evaluates past frames."""
@@ -575,17 +763,33 @@ class Session:
         self.motion_times=np.linspace(0,seconds,count)
         self.motion={id(item):np.empty((count,4,4),dtype='float32') for item in needed}
         old=self.scene.frame_current+self.scene.frame_subframe
+        static=self._static_attachment_scene()
+        self.motion_static=static
         self.baking=True
+        previous=self.scene.get('_sr_fx_baking_motion',False)
+        self.scene['_sr_fx_baking_motion']=True
         try:
+            bpy.context.view_layer.update()
             for index,time in enumerate(self.motion_times):
-                frame=self.frame_start+time*self.fps
-                self.scene.frame_set(math.floor(frame),subframe=frame-math.floor(frame))
+                self._bake_time=float(time)-self.time_offset
+                if not static:
+                    self.update_animation()
+                    frame=self.frame_start+time*self.fps
+                    self.scene.frame_set(math.floor(frame),subframe=frame-math.floor(frame))
                 self.update()
-                bpy.context.view_layer.update()
-                for item in needed:self.motion[id(item)][index]=np.array(item.obj.matrix_world)
+                # update() resolves the generated anchor hierarchy explicitly;
+                # reading matrix_world would force an otherwise needless graph
+                # evaluation for every static-building history sample.
+                for item in needed:self.motion[id(item)][index]=np.array(item.world_matrix)
         finally:
-            self.baking=False
-            self.scene.frame_set(math.floor(old),subframe=old-math.floor(old))
+            try:
+                if not static:
+                    self._bake_time=(old-self.frame_start)/self.fps-self.time_offset
+                    self.update_animation()
+                    self.scene.frame_set(math.floor(old),subframe=old-math.floor(old))
+            finally:
+                self._bake_time=None;self.baking=False
+                self.scene['_sr_fx_baking_motion']=previous
         from sr_impex.utilities.effect_forces import bake
         budget=2_000_000
         emitters=sum(item.kind=='SfpEmitter' for item in needed)
@@ -859,6 +1063,9 @@ class Session:
         visual.geometry.data.update()
 
     def update(self):
+        if not self.baking and not preview_visible(self.model):
+            self.collection.hide_viewport=True;self.collection.hide_render=True
+            return
         # Hidden preloaded building stages need one update to hide their data,
         # then can sleep until selected. Do not animate all destruction stages.
         if not self.baking:
@@ -867,8 +1074,13 @@ class Session:
         frame=self.scene.frame_current+self.scene.frame_subframe
         time=self.elapsed()
         for root,start,duration,linked in self.events:
-            if linked and self.anchor:
-                root.matrix_world=self.anchor.matrix_world@Matrix.Translation(Vector(root['_sr_fx_offset']))
+            target=self.event_targets.get(root.as_pointer())
+            if target:root.matrix_world=self.source_matrix(target.matrix_world)
+            elif linked and self.anchor:
+                from sr_impex.blender.model_size import factor
+                matrix=self.anchor.matrix_world
+                if self.anchor.get('_sr_bmg_grid_frame'):matrix=self.source_matrix(matrix)
+                root.matrix_world=matrix@Matrix.Translation(Vector(root['_sr_fx_offset'])*factor(self.model))
         worlds={}
         for item in self.items:
             t=time-item.start;tr=item.tracks
@@ -882,40 +1094,54 @@ class Session:
                 active=False
                 self.warn(f'Emitter {item.element.name}: distortion-only particles have no color preview; screen-space heat distortion is not yet reproduced')
             location=tr.value(0,t,(0.,0.,0.),item.duration)
-            rotation=_rotation(tr,t,item.duration,item.kind)
+            basis=_rotation_basis(tr,t,item.duration,item.kind)
             if item.kind in ('Physic','ForcePoint'):
                 from sr_impex.utilities.effect_tracks import components
                 statics={s.track_type:components(s.data.value) for s in item.element.static_tracks}
                 location=statics.get(6,(0.,0.,0.))
                 rotation=Euler(tuple(math.radians(v) for v in statics.get(12,(0.,0.,0.))),'XYZ').to_quaternion()
+                basis=rotation.to_matrix()
             if item.kind in ('Decal','StaticDecal'):
                 rotation=Euler((0,tr.value(1,t,(0.,0.,0.),item.duration)[1],0),'XYZ').to_quaternion()
+                basis=rotation.to_matrix()
             scale=(1.,1.,1.) if item.kind in ('Billboard','Physic','ForcePoint','Decal','StaticDecal') else tr.value(2,t,(1.,1.,1.),item.duration)
             if item.kind=='SfpSystem':
                 size=max(0.,float(tr.value(6,t,1.,item.duration)));scale=(size,size,size)
-            local_matrix=Matrix.LocRotScale(Vector(location),rotation,Vector(scale))
-            if item.bone_target:
+            local_matrix=Matrix.Translation(Vector(location))@basis.to_4x4()@Matrix.Diagonal((*scale,1.))
+            if item.controller_target:
+                controller,bone=item.controller_target
+                parent=self.parent_world(controller.root,worlds)
+                world=parent@controller.rig.matrix_basis@controller.rig.pose.bones[bone].matrix@local_matrix
+            elif item.bone_target:
                 rig,bone=item.bone_target
-                world=rig.matrix_world@rig.pose.bones[bone].matrix@local_matrix
+                world=self.source_matrix(rig.matrix_world@rig.pose.bones[bone].matrix)@local_matrix
             elif item.slot_target:
                 target,bone,local=item.slot_target
                 world=local.copy() if target is None else target.matrix_world@(
                     target.pose.bones[bone].matrix@local if bone else local)
-                world=world@local_matrix
+                world=self.source_matrix(world)@local_matrix
             elif item.obj.parent:
-                parent=worlds.get(item.obj.parent.as_pointer(),item.obj.parent.matrix_world)
+                parent=self.parent_world(item.obj.parent,worlds)
                 world=parent@local_matrix
             else:world=local_matrix
             if item.physics_cache is not None and not self.baking:
                 from sr_impex.blender.effect_physics import evaluate
                 world=evaluate(item.physics_cache,time)
             item.world_matrix=world;worlds[item.obj.as_pointer()]=world
-            if item.obj.matrix_world!=world:item.obj.matrix_world=world
             if self.baking:continue
+            if item.obj.parent:
+                # Setting world matrices against unevaluated moving parents
+                # produces stale local transforms. Write the relative basis
+                # against this update's explicit hierarchy instead.
+                parent=self.parent_world(item.obj.parent,worlds)
+                local=item.obj.matrix_parent_inverse.inverted_safe()@parent.inverted_safe()@world
+                if item.obj.matrix_basis!=local:item.obj.matrix_basis=local
+            elif item.obj.matrix_world!=world:item.obj.matrix_world=world
             for strip in item.audio_strips:
                 volume=max(0.,strip['_sr_fx_base_volume']*tr.value(77,t,1.,item.duration)*opacity)
                 if strip.volume!=volume:strip.volume=volume
-                if strip.mute==active:strip.mute=not active
+                audible=active and preview_audible(self.model)
+                if strip.mute==audible:strip.mute=not audible
             geo=item.geometry
             if geo:
                 if geo.hide_render==active:geo.hide_render=not active
@@ -936,10 +1162,13 @@ class Session:
                 cols=1<<max(0,min(8,int(tr.value(52,t,0.,item.duration))))
                 rows=1<<max(0,min(8,int(tr.value(53,t,0.,item.duration))))
                 cell=int(tr.value(24,t,0.,item.duration))%(cols*rows)
-                uv_key=(cols,rows,cell)
+                offset=tr.value(185,t,(0.,0.,0.),item.duration)
+                zoom=tr.value(186,t,(1.,1.,1.),item.duration)
+                uv_key=(cols,rows,cell,*offset[:2],*zoom[:2])
                 if getattr(item,'_last_billboard_uv',None)!=uv_key:
-                    for loop,uv in enumerate(((0,0),(1,0),(1,1),(0,1))):
-                        geo.data.uv_layers.active.data[loop].uv=((uv[0]+cell%cols)/cols,(uv[1]+rows-1-cell//cols)/rows)
+                    layer=geo.data.uv_layers.get('FX Billboard Atlas') or geo.data.uv_layers.active
+                    for loop,uv in zip(layer.data,billboard_uvs(cols,rows,cell,offset,zoom)):
+                        loop.uv=uv
                     item._last_billboard_uv=uv_key
             if item.shader:
                 color=tr.value(4,t,(1.,1.,1.),item.duration)
@@ -991,6 +1220,8 @@ class Session:
             ids=set(item.tracks.groups)-USED_TRACKS.get(item.kind,{0,1,2})
             if ids:unhandled.setdefault(item.kind,set()).update(ids)
         data={'components':self.counts,'capabilities':{k:CAPABILITIES[k] for k in self.counts},
+              'controllers':[{'skeleton':c.skeleton_resource,'animation':c.animation_resource}
+                             for c in self.controllers],
               'warnings':sorted(self.warnings),'audio_sources':len(self.strips),
               'unhandled_dynamic_tracks':{k:sorted(v) for k,v in unhandled.items()},
               'frame_range':[self.frame_start,self.frame_end],
@@ -1099,7 +1330,7 @@ def build(context,model,entry,library,seed=0,audio=True,variant_override=None,lo
     scene=context.scene
     action=action_override if action_override is not None else bpy.data.actions.get(entry.action) if entry else None
     has_events=bool(entry and any(v.file for key in entry.keyframes for v in key.variants))
-    if has_events and action is None and not allow_scene_events:raise ValueError('Import or assign an Action to preview this clipâ€™s timed effect events')
+    if has_events and action is None and not allow_scene_events:raise ValueError("Import or assign an Action to preview this clip's timed effect events")
     from sr_impex.blender.animation_utils import clip_frame_range,configure_clip_playback
     f0,f1=clip_frame_range(action) if action else (float(scene.frame_start),float(scene.frame_end))
     if f1<=f0:raise ValueError('The selected Action has no usable frame range')
@@ -1111,7 +1342,7 @@ def build(context,model,entry,library,seed=0,audio=True,variant_override=None,lo
     previous_selection=list(context.selected_objects);active=context.view_layer.objects.active
     try:
         from sr_impex.blender.animation_utils import assign_action_compat
-        rig=next((o for o in model.all_objects if o.type=='ARMATURE'),None)
+        rig=next((o for o in model.all_objects if o.type=='ARMATURE' and not o.get('_sr_bmg_pose_instance')),None)
         if rig and action:assign_action_compat(rig,action)
         session.add_persistent()
         skipped_variants=0
@@ -1152,7 +1383,7 @@ def build(context,model,entry,library,seed=0,audio=True,variant_override=None,lo
         session.update_animation()
         context.view_layer.update()
         session.update();session.report()
-        if not session.items and not session.strips:
+        if not any(item.kind!='Master' for item in session.items) and not session.strips:
             if session.warnings:
                 detail='; '.join(sorted(session.warnings)[:2])
                 raise NoPreviewResources('Effect preview could not load: '+detail+'. See '+session.report_name+' in the Text Editor.')
@@ -1177,6 +1408,7 @@ def build(context,model,entry,library,seed=0,audio=True,variant_override=None,lo
 
 @persistent
 def _frame_pre(scene,*args):
+    if scene.get('_sr_fx_baking_motion'):return
     for session in list(SESSIONS.values()):
         if session.scene==scene:
             try:session.update_animation()
@@ -1185,6 +1417,7 @@ def _frame_pre(scene,*args):
 
 @persistent
 def _frame(scene,*args):
+    if scene.get('_sr_fx_baking_motion'):return
     for session in list(SESSIONS.values()):
         if session.scene==scene:
             try:session.update()
@@ -1199,6 +1432,11 @@ def _load(*args):
 
 
 def register():
+    from bpy.props import BoolProperty
+    bpy.types.Collection.sr_fx_visible=BoolProperty(name='Effects',default=True,
+        description='Show this model\'s cached locator, animation and damage FX previews. Turning off also mutes their sound; model animation and exports stay unchanged',update=_preview_switch_changed)
+    bpy.types.Collection.sr_fx_sound=BoolProperty(name='Sound',default=True,
+        description='Play this model\'s preview sound cues. Toggle immediately without restarting the animation or changing exported effects',update=_preview_switch_changed)
     from sr_impex.blender import effect_refraction
     effect_refraction.register()
     if _frame_pre not in bpy.app.handlers.frame_change_pre:bpy.app.handlers.frame_change_pre.append(_frame_pre)
@@ -1210,5 +1448,7 @@ def unregister():
     for scene in bpy.data.scenes:clear(scene)
     from sr_impex.blender import effect_refraction
     effect_refraction.unregister()
+    del bpy.types.Collection.sr_fx_visible
+    del bpy.types.Collection.sr_fx_sound
     for handlers,callback in ((bpy.app.handlers.frame_change_pre,_frame_pre),(bpy.app.handlers.frame_change_post,_frame),(bpy.app.handlers.load_pre,_load)):
         if callback in handlers:handlers.remove(callback)

@@ -10,7 +10,29 @@ EXTRA_WORDS = "_sr_joint_extra_words"
 INV_REF_XYZ = "_sr_inverse_reference_xyz"
 IMPORTED_REST = "_sr_imported_rest_matrix"
 SUPER_PARENT = "_sr_skeleton_super_parent"
+SKELETON_VERSION = "_sr_skeleton_version"
 RESOURCE_META = "_sr_resource_meta"
+
+
+def remap_joint_index(armature,index,bone_map,name=''):
+    """Keep a saved joint attachment stable after topology/index changes."""
+    index=int(index)
+    if index<0:return index
+    if name and name in bone_map:return int(bone_map[name]['id'])
+    sources={int(b[SOURCE_INDEX]):b.name for b in armature.data.bones if SOURCE_INDEX in b}
+    if index in sources:return int(bone_map[sources[index]]['id'])
+    if not sources and index in {int(v['id']) for v in bone_map.values()}:return index
+    raise ValueError(f'Joint {name or index} no longer exists; reattach the locator or remove its IK scale entry')
+
+
+def remap_locator_joints(root,locators,armature,bone_map):
+    if armature is None:return locators
+    import json
+    records=json.loads(root.get('CDrwLocatorListJSON','{}')).get('locators',[])
+    if len(records)!=len(locators.slocators):raise ValueError('Locator records do not match their saved attachment list')
+    for record,locator in zip(records,locators.slocators):
+        locator.bone_id=remap_joint_index(armature,locator.bone_id,bone_map,record.get('bone_name',''))
+    return locators
 
 
 def display_bone_name(name, key):

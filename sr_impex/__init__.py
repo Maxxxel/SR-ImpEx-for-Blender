@@ -26,6 +26,9 @@ from .blender.editors import material_flow_editor
 from .blender.editors import material_editor
 from .blender import battleforge_preview
 from .blender import asset_preferences
+from .blender import model_check
+from .blender import model_size
+from .blender import external_resources
 from .blender.editors import effect_set_editor
 from .blender.editors import bmg_state_editor, building_editor
 from .blender.editors import ska_editor
@@ -39,11 +42,12 @@ bl_info = {
     "blender": (4, 5, 0),
     "version": (4, 0, 0),
     "location": "File > Import",
-    "warning": "",
+    "warning": "Release candidate",
     "category": "Import-Export",
     "tracker_url": "",
 }
 
+RELEASE_CHANNEL = "rc.1"
 IS_DEV_VERSION = False
 resource_dir = dirname(realpath(__file__)) + "/resources"
 
@@ -57,34 +61,46 @@ def update_filename(self, context):
                 params.filename = bpy.path.ensure_ext(self.action, ".ska")
 
 
-def available_actions(_self, _context):
-    actions = get_actions()  # Your function that returns a list of action names
+_SKA_ACTION_ITEMS = {}
+
+
+def available_actions(self, context):
+    from .utilities.artist_context import find_model
+    context = context or bpy.context
+    uid=getattr(self,'target_uid','')
+    if uid:
+        from .blender.export_validation import target_model
+        try:root=target_model(context,'DRS',uid)
+        except ValueError:root=None
+    else:root = bpy.data.collections.get(getattr(self, 'target_collection', '')) or find_model(context, kind='DRS')
+    actions = get_actions(root) if root else []
 
     # If no actions are available, provide a default fallback
     if not actions:
-        return [("None", "No actions available", "")]
+        return _SKA_ACTION_ITEMS.setdefault((), [("None", "No animations available", "")])
 
     # Otherwise, dynamically construct the EnumProperty items
-    return [(act, act, "") for act in actions]
+    return _SKA_ACTION_ITEMS.setdefault(tuple(actions), [(act, act, "") for act in actions])
 
 
 MIP_MAP_ITEMS = [
     (
         "auto",
-        "Auto",
-        "Use texconv default mip generation (-m 0, full chain per texture)",
+        "Full Chain",
+        "Generate all smaller texture levels down to 1 x 1; recommended for normal game assets",
     ),
     (
         "none",
-        "None",
-        "Disable mip maps (-m 1, only top level)",
+        "Base Level Only",
+        "Write only the full-size texture; use for a deliberate texture test rather than normal game assets",
     ),
 ]
+from .utilities.asset_package import DEPENDENCY_ITEMS
 for _level in range(1, 21):
     MIP_MAP_ITEMS.append(
         (
             str(_level),
-            f"Max {_level}",
+            f"Up to {_level} Levels",
             (
                 f"Generate up to {_level} levels. Final value is clamped per image size "
                 "(for example 256x256 allows up to 9 levels down to 1x1)."
@@ -168,14 +184,14 @@ class MyAddonPreferences(bpy.types.AddonPreferences):
     )  # type: ignore
     skylords_root: StringProperty(
         name="Skylords Reborn Folder",
-        description="Game installation; preview assets are read from Mods/Unpack and base/pak",
+        description="Game installation used to find preview assets and packages",
         subtype="DIR_PATH",
         default="",
         update=asset_preferences.changed,
     )  # type: ignore
     effects_folder: StringProperty(
         name="Effects Folder",
-        description="Optional loose effect library, normally Mods/Unpack/bf1/gfx/effects; overrides game assets for Blender previews",
+        description="Optional folder containing loose effects; overrides game assets for Blender previews",
         subtype="DIR_PATH", default="",update=asset_preferences.changed,
     )  # type: ignore
 
@@ -210,12 +226,12 @@ class ImportBFModel(bpy.types.Operator, ImportHelper):
         default="*.drs;*.bmg", options={"HIDDEN"}, maxlen=255
     )  # type: ignore
     apply_transform: BoolProperty(
-        name="Apply Transform",
-        description="Workaround for object transformations importing incorrectly",
+        name="Use Blender Orientation",
+        description="Create GameOrientation to display game coordinates in Blender's axes. Keep enabled for normal editing; disable only when working in raw game coordinates",
         default=True,
     )  # type: ignore
     clear_scene: BoolProperty(
-        name="Clear Scene", description="Clear the scene before importing", default=True
+        name="Clear Existing Content", description="Remove all collections and animation Actions in this Blender file, and the current scene's objects, before importing. Turn off to keep existing work, including other scenes", default=True
     )  # type: ignore
     create_size_reference: BoolProperty(
         name="Create Size References",
@@ -223,121 +239,122 @@ class ImportBFModel(bpy.types.Operator, ImportHelper):
         default=False,
     )  # type: ignore
     import_collision_shape: BoolProperty(
-        name="Import Collision Shape",
-        description="Import collision shapes",
+        name="Collision Shapes",
+        description="Load editable collision primitives. Imported collision data is retained when the shapes are not loaded",
         default=True,
     )  # type: ignore
     import_s0_collision_shapes: BoolProperty(
-        name="Import S0 Collision Shapes",
-        description="Import collision shapes for S0 (undamaged) meshsets. S2 collision shapes are always imported as they differ from S0. BMG-level collision shapes apply to all S0 meshsets.",
+        name="Intact-State Collision Shapes",
+        description="Also load each building cell's intact-state collision shapes. Building-wide and damaged-state shapes are covered by Collision Shapes",
         default=False,
     )  # type: ignore
     import_animation: BoolProperty(
-        name="Import Animation", description="Import animation", default=True
+        name="Animation Clips", description="Load SKA clips referenced by the model's Animation Set for editing and playback", default=True
     )  # type: ignore
     import_all_supported_animations: BoolProperty(
-        name="Import all supported Animations",
-        description="Import all supported animation files in the same folder as the model",
+        name="Other Clips in Folder",
+        description="Also read SKA files beside the DRS that its Animation Set does not reference; this can load many additional clips",
         default=False,
     )  # type: ignore
     smooth_animation: BoolProperty(
-        name="Import Animation Smoothing",
-        description="Import animation smoothing",
+        name="Preserve Curve Tangents",
+        description="Use the source tangents for cubic animation curves. Disabling this imports those curves as linear segments",
         default=True,
     )  # type: ignore
     import_ik_atlas: BoolProperty(
-        name="Import IK Atlas (Experimental)",
-        description="Import IK Atlas",
+        name="Editable Bone IK Limits",
+        description="Create editable bone angle limits from the game's procedural IK settings. Stored IK data is retained even when this is off",
         default=True,
     )  # type: ignore
     import_debris: BoolProperty(
-        name="Import Debris", description="Import debris for bmg files", default=True
+        name="Debris Geometry", description="Load building debris resources for inspection; use Damage Preview to play destruction", default=True
     )  # type: ignore
     import_environment_cubemap: BoolProperty(
-        name="Import Environment Cubemap",
+        name="Environment Map Helper",
         description="Create an environment helper cube when an _env texture is present",
         default=True,
     )  # type: ignore
     import_modules: BoolProperty(
-        name="Import Modules/Locators",
-        description="Import modules and locators for drs files",
+        name="Attached Model Parts",
+        description="Load model geometry referenced by DRS locators. Locator and effect references are retained when off; play effects through Locator Editor",
         default=True,
     )  # type: ignore
     import_construction: BoolProperty(
-        name="Import Construction",
-        description="Import construction for bmg files",
+        name="Construction Geometry",
+        description="Load building construction model parts; persistent FX are previewed separately in Locator Editor",
         default=True,
     )  # type: ignore
     import_geomesh: BoolProperty(
-        name="[DEBUG] Import CGeoMesh (DRS only)",
+        name="Query Mesh (CGeoMesh)",
         description="Import additional geometry mesh data.",
         default=False,
     )  # type: ignore
     import_obbtree: BoolProperty(
-        name="[DEBUG] Import CGeoOBBTree (DRS only)",
+        name="OBB Tree",
         description="Import additional OBB tree data.",
         default=False,
     )  # type: ignore
     limit_obb_depth: IntProperty(
-        name="[DEBUG] Limit OBB Depth",
+        name="Tree Depth",
         description="Limit the depth of the OBB tree.",
         default=5,
         min=1,
         max=1000,
     )  # type: ignore
     import_bb: BoolProperty(
-        name="[DEBUG] Import MeshBoundingBox (DRS only)",
+        name="Mesh Bounds",
         description="Import additional axis-aligned bounding box data.",
         default=False,
     )  # type: ignore
     use_control_rig: BoolProperty(
-        name="Use Control Rig for IK",
-        description="Use a separate Control Rig for IK handling",
+        name="Experimental Control Rig",
+        description="Create an additional control rig for IK work. Bake its motion onto the deform rig before exporting",
         default=False,
     )  # type: ignore
 
     def draw(self, context):
-        # Auto-Update Integration: Addon Updater by using addon_updater_ops.check_for_update_background(context) in the beginning of the function and addon_updater_ops.update_notice_box_ui(self, context) at the end of the function
-        addon_updater_ops.check_for_update_background()
         layout = self.layout
-        layout.label(text="Import Settings", icon="IMPORT")
+        layout.use_property_decorate = False
+        extension = os.path.splitext(self.filepath)[1].lower()
+        building = extension == '.bmg'
+        drs = extension != '.bmg'
+        layout.label(text="Import Model", icon="IMPORT")
         layout.prop(self, "clear_scene")
-        layout.prop(self, "apply_transform")
-        # Add a separator
         layout.separator()
-        # Create an Animation Section
-        layout.label(text="Animation Settings", icon="ANIM_DATA")
         layout.prop(self, "import_animation")
-        layout.prop(self, "import_all_supported_animations")
-        layout.prop(self, "smooth_animation")
-        layout.prop(self, "import_ik_atlas")
-        layout.prop(self, "use_control_rig")
-        # Add a separator
-        layout.separator()
-        # Create a Modules Section
-        layout.label(text="Modules Settings", icon="OBJECT_DATA")
         layout.prop(self, "import_collision_shape")
-        layout.prop(self, "import_s0_collision_shapes")
-        layout.prop(self, "import_modules")
-        layout.prop(self, "import_construction")
-        layout.prop(self, "import_debris")
-        layout.prop(self, "import_environment_cubemap")
-        # Add a separator
-        layout.separator()
-        # Debug Section
-        layout.label(text="Debug Settings", icon="CONSOLE")
-        layout.prop(self, "import_geomesh")
-        layout.prop(self, "import_obbtree")
-        layout.prop(self, "limit_obb_depth")
-        layout.prop(self, "import_bb")
-        # layout.prop(self, "create_size_reference")
-        if addon_updater_ops.updater.update_ready is True:
-            layout.label(
-                text="Update available! Please check the preferences.",
-                icon="INFO",
-            )
-        layout.separator()
-        addon_updater_ops.update_notice_box_ui(self, context)
+        if building:
+            row = layout.row()
+            row.enabled = self.import_collision_shape
+            row.prop(self, "import_s0_collision_shapes")
+        header, body = layout.panel('sr_import_parts', default_closed=True)
+        header.label(text='Building Parts' if building else 'Attached Model Parts')
+        if body:
+            if drs:body.prop(self, 'import_modules')
+            if building:
+                body.prop(self, 'import_construction')
+                body.prop(self, 'import_debris')
+        header, body = layout.panel('sr_import_advanced', default_closed=True)
+        header.label(text='Advanced Import Options')
+        if body:
+            body.prop(self, 'apply_transform')
+            if drs:
+                row = body.row();row.enabled = self.import_animation
+                row.prop(self, 'import_all_supported_animations')
+                body.prop(self, 'import_environment_cubemap')
+            row = body.row();row.enabled = self.import_animation
+            row.prop(self, 'smooth_animation')
+            body.prop(self, 'import_ik_atlas')
+            body.prop(self, 'use_control_rig')
+        if drs:
+            header, body = layout.panel('sr_import_debug', default_closed=True)
+            header.label(text='Debug Geometry')
+            if body:
+                body.prop(self, 'import_geomesh')
+                body.prop(self, 'import_obbtree')
+                row = body.row();row.enabled = self.import_obbtree
+                row.prop(self, 'limit_obb_depth')
+                body.prop(self, 'import_bb')
 
     def execute(self, context):
         keywords: list = self.as_keywords(
@@ -376,16 +393,20 @@ class ImportBFModel(bpy.types.Operator, ImportHelper):
             keywords.pop("import_debris")
             keywords.pop("import_construction")
             keywords.pop("import_s0_collision_shapes")
-            load_drs(context, **keywords)
+            try:status=load_drs(context, **keywords)
+            except (OSError,ValueError) as exc:
+                self.report({'ERROR'},str(exc));return {'CANCELLED'}
             print_profiling_report()
-            return {"FINISHED"}
+            return status
         elif self.filepath.endswith(".bmg"):
             keywords.pop("import_all_supported_animations")
             keywords.pop("import_modules")
             keywords.pop("import_environment_cubemap")
-            load_bmg(context, **keywords)
+            try:status=load_bmg(context, **keywords)
+            except (OSError,ValueError) as exc:
+                self.report({'ERROR'},str(exc));return {'CANCELLED'}
             print_profiling_report()
-            return {"FINISHED"}
+            return status
         else:
             self.report({"ERROR"}, "Unsupported file type")
             return {"CANCELLED"}
@@ -397,8 +418,10 @@ class ExportDRSModel(bpy.types.Operator, ExportHelper):
     bl_idname: str = "export_scene.drs"
     bl_label: str = "Export DRS"
     filename_ext: str = ".drs"
+    target_uid: StringProperty(options={'HIDDEN','SKIP_SAVE'})
+    dependency_mode:EnumProperty(name='External Resources',items=DEPENDENCY_ITEMS,default='CUSTOM')
     bl_description='Export the selected Skylords model and its textures; the model is detected from its mesh or collection'
-    advanced_options: BoolProperty(name='Advanced Mesh Settings',default=False,options={'SKIP_SAVE'},
+    advanced_options: BoolProperty(name='Advanced Export Options',default=False,options={'SKIP_SAVE'},
         description='Show mesh preparation and diagnostic options; the defaults suit most static objects')
 
     # this one needs to be named exactly 'filepath' for ExportHelper
@@ -416,62 +439,62 @@ class ExportDRSModel(bpy.types.Operator, ExportHelper):
     )
     split_mesh_by_uv_islands: BoolProperty(
         # type: ignore # ignore
-        name="Split Mesh by UV Islands",
-        description="Split mesh by UV islands",
+        name="Split UV Seams",
+        description="Separate vertices at UV seams in the export copy; keep enabled unless you have prepared the seams yourself",
         default=True,
     )
     flip_normals: BoolProperty(
         # type: ignore # ignore
-        name="Flip Normals",
-        description="Flip normals if you see them 'blue' in Blender",
+        name="Flip Face Normals",
+        description="Reverse exported face direction only when faces are confirmed inside-out. Blue in Blender Face Orientation normally means outward-facing",
         default=False,
     )
     keep_debug_collections: BoolProperty(
         # type: ignore # ignore
-        name="Keep Debug Collection",
-        description="Keep debug collection in the scene",
+        name="Keep Export Copy",
+        description="Keep the prepared export copy for debugging instead of removing it",
         default=False,
     )
     model_type: EnumProperty(
         name="Model Type",
         description="Select the model type",
         items=[
-            ("StaticObjectNoCollision", "Static Object (no collision)", ""),
-            ("StaticObjectCollision", "Static Object (with collision)", ""),
-            ("AnimatedObjectNoCollision", "Animated Object (no collision)", ""),
-            ("AnimatedObjectCollision", "Animated Object (with collision)", ""),
-            ("AnimatedUnit", "Animated Unit", ""),
+            ("StaticObjectNoCollision", "Static Object (no collision)", "An unrigged prop without exported collision primitives"),
+            ("StaticObjectCollision", "Static Object (with collision)", "An unrigged prop with its fitted collision shapes"),
+            ("AnimatedObjectNoCollision", "Animated Object (no collision)", "An animated prop without collision; exports Idle mappings rather than unit attack or cast jobs"),
+            ("AnimatedObjectCollision", "Animated Object (with collision)", "An animated prop with collision; exports Idle mappings rather than unit attack or cast jobs"),
+            ("AnimatedUnit", "Unit", "A rigged unit with its animation mappings"),
         ],
         default="StaticObjectNoCollision",
     )  # type: ignore
     export_all_ska_actions: BoolProperty(
-        name="Export All SKA Actions",
-        description="Export all SKA actions associated with the model",
+        name="Include Animation Files",
+        description="Export every clip referenced by AnimationSet, markers and EffectSet, including clips not loaded in Blender. Required when Model Size is changed",
         default=True,
     )  # type: ignore
     set_model_name_prefix: EnumProperty(
-        name="Model Name Prefix",
-        description="Set a prefix for the exported SKA actions",
+        name="Clip Filenames",
+        description="Choose how exported animation files are named; model references are updated to match",
         items=[
             ("none", "No Prefix", "Export SKA actions without any prefix: idle.ska"),
             ("model_name", "Model Name Prefix", "Prefix SKA actions with the model name: new_model_idle.ska"),
             ("folder_name", "Folder Name Prefix", "Prefix SKA actions with the folder name: new_model_folder_idle.ska"),
-            ("keep_existing", "Keep Existing Prefix", "Keep existing prefixes of imported SKA actions: skel_human_2h_idle.ska"),
+            ("keep_existing", "Keep Imported Names", "Keep existing prefixes of imported SKA actions: skel_human_2h_idle.ska"),
         ],
         default="none",
     )  # type: ignore
     auto_fix_quad_faces: BoolProperty(
-        name="Auto-fix Quad Faces",
-        description="Automatically fix quad faces that may cause issues in Battleforge",
+        name="Triangulate Faces",
+        description="Convert polygon faces to triangles in the export copy; the original mesh stays editable",
         default=True,
     )  # type: ignore
     export_tangents: BoolProperty(
-        name="[DEBUG] Export SKA Tangents",
-        description="Export Hermite tangents for smooth interpolation. Disable for flat/stepped curves (debugging)",
+        name="Write Curve Tangents",
+        description="Write cubic curve slopes. Disable only to compare zero-tangent curves; choose Hold or Linear in Clip Settings to change interpolation",
         default=True,
     )  # type: ignore
     mip_maps: EnumProperty(
-        name="Mip Maps",
+        name="Texture Mipmaps",
         description=(
             "Mips are generated per image. Numeric modes are treated as a per-texture maximum "
             "and clamped to what that image can support down to 1x1"
@@ -483,39 +506,77 @@ class ExportDRSModel(bpy.types.Operator, ExportHelper):
     def draw(self, context):
         layout = self.layout
         layout.label(text="Export Settings", icon="EXPORT")
-        layout.prop(self, "model_type")
-        layout.prop(self, "mip_maps")
+        layout.label(text='Model Type')
+        layout.prop(self, "model_type", text='')
         layout.separator()
+        layout.label(text='External Resources');layout.prop(self,'dependency_mode',text='')
         if self.model_type.startswith('Animated'):
             layout.label(text="Animation Export", icon="ANIM_DATA")
-            layout.prop(self, "export_all_ska_actions")
-            if self.export_all_ska_actions:layout.prop(self, "set_model_name_prefix")
+            from .blender.export_validation import target_model
+            try:root=target_model(context,'DRS',self.target_uid)
+            except ValueError:root=None
+            sized=bool(root and model_size.factor(root)!=1.)
+            if sized:layout.label(text='All clips included at Model Size',icon='CHECKMARK')
+            else:layout.prop(self, "export_all_ska_actions")
+            if self.export_all_ska_actions or sized:
+                layout.label(text='Clip Filenames')
+                layout.prop(self, "set_model_name_prefix", text='')
         layout.prop(self,'advanced_options',toggle=True)
         if self.advanced_options:
+            layout.label(text='Texture Mipmaps')
+            layout.prop(self, "mip_maps", text='')
             layout.prop(self, "split_mesh_by_uv_islands")
             layout.prop(self, "flip_normals")
             layout.prop(self, "auto_fix_quad_faces")
-            layout.prop(self, "keep_debug_collections")
+            header, body = layout.panel('sr_drs_export_debug', default_closed=True)
+            header.label(text='Debug Export')
+            if body:
+                body.prop(self, "keep_debug_collections")
+                if self.model_type.startswith('Animated'):body.prop(self, 'export_tangents')
+        from .blender.export_validation import target_model,draw_report
+        try:root=target_model(context,'DRS',self.target_uid)
+        except ValueError:root=None
+        if root:draw_report(layout,context,root)
+
+    def check(self, context):
+        from .blender.export_validation import target_model,refresh_report
+        try:
+            root=target_model(context,'DRS',self.target_uid)
+            if root:refresh_report(context,root,model_type=self.model_type,
+                include_skas=self.export_all_ska_actions and self.model_type.startswith('Animated'),filepath=self.filepath)
+        except ValueError:pass
+        return super().check(context)
 
 
     def invoke(self, context, event):
-        from .utilities.artist_context import find_model
+        from .utilities.artist_context import find_model, suggest_drs_export_type
         root=find_model(context,kind='DRS')
         if root is None:
             self.report({'ERROR'},'Select a mesh belonging to a Skylords model before exporting.');return {'CANCELLED'}
         model_name=root.name.removeprefix('DRSModel_')
-        collision=any(c.name.startswith('CollisionShapes_Collection') and any(o.type=='MESH' for o in c.all_objects) for c in root.children)
-        animated=any(o.type=='ARMATURE' for o in root.all_objects)
-        self.model_type='AnimatedUnit' if root.get('_sr_model_type')=='unit' else ('AnimatedObject' if animated else 'StaticObject')+('Collision' if collision else 'NoCollision')
+        self.target_uid=str(root.session_uid)
+        self.model_type=suggest_drs_export_type(root)
+        animated=self.model_type.startswith('Animated')
         if not animated:self.export_all_ska_actions=False
 
         # Update the file name with the model name
         self.filepath = bpy.path.ensure_ext(model_name, ".drs")
+        self.check(context)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        keywords: list = self.as_keywords(ignore=("filter_glob", "check_existing", "advanced_options"))
+        from .blender.export_validation import target_model,report_errors
+        try:root=target_model(context,'DRS',self.target_uid)
+        except ValueError as exc:
+            self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        if root is None:
+            self.report({'ERROR'},'Select a mesh belonging to a Skylords model before exporting.');return {'CANCELLED'}
+        self.filepath = bpy.path.ensure_ext(self.filepath, ".drs")
+        self.check(context)
+        if report_errors(self,context,root):return {'CANCELLED'}
+        keywords: list = self.as_keywords(ignore=("filter_glob", "check_existing", "advanced_options", "target_uid"))
+        keywords['source_root']=root
         keywords["split_mesh_by_uv_islands"] = self.split_mesh_by_uv_islands
         keywords["flip_normals"] = self.flip_normals
         keywords["keep_debug_collections"] = self.keep_debug_collections
@@ -539,12 +600,9 @@ class ExportDRSModel(bpy.types.Operator, ExportHelper):
         if result == {"FINISHED"}:
             self.report({"INFO"}, "Export complete.")
         else:
-            self.report({"ERROR"}, "Export failed. Check details in the Log..")
+            if not report_errors(self,context,root):self.report({'ERROR'},'Export failed. Check the export log.')
 
         print_profiling_report()
-
-        # Purge unused data blocks
-        bpy.ops.outliner.orphans_purge(do_recursive=True)
 
         return result
 
@@ -555,6 +613,10 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
     bl_idname: str = "export_scene.bmg"
     bl_label: str = "Export BMG"
     filename_ext: str = ".bmg"
+    target_uid: StringProperty(options={'HIDDEN','SKIP_SAVE'})
+    dependency_mode:EnumProperty(name='External Resources',items=DEPENDENCY_ITEMS,default='CUSTOM')
+    advanced_options: BoolProperty(name='Advanced Export Options',default=False,options={'SKIP_SAVE'},
+        description='Show building overrides, texture mipmaps and mesh preparation; keep the defaults for normal export')
 
     # this one needs to be named exactly 'filepath' for ExportHelper
     filepath: StringProperty(
@@ -571,27 +633,27 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
     )
     split_mesh_by_uv_islands: BoolProperty(
         # type: ignore # ignore
-        name="Split Mesh by UV Islands",
-        description="Split mesh by UV islands",
+        name="Split UV Seams",
+        description="Separate vertices at UV seams in the export copy; keep enabled unless you have prepared the seams yourself",
         default=True,
     )
     flip_normals: BoolProperty(
         # type: ignore # ignore
-        name="Flip Normals",
-        description="Flip normals if you see them 'blue' in Blender",
+        name="Flip Face Normals",
+        description="Reverse exported face direction only when faces are confirmed inside-out. Blue in Blender Face Orientation normally means outward-facing",
         default=False,
     )
     keep_debug_collections: BoolProperty(
         # type: ignore # ignore
-        name="Keep Debug Collection",
-        description="Keep debug collection in the scene",
+        name="Keep Export Copy",
+        description="Keep the prepared export copy for debugging instead of removing it",
         default=False,
     )
     model_type: EnumProperty(
         name="Model Type",
         description="Select the model type",
         items=[
-            ("AUTO", "Preserve / Auto", "Preserve imported nodes or derive a new building layout"),
+            ("AUTO", "Automatic (Keep Imported Setup)", "Preserve imported nodes or derive a new building layout"),
             ("StaticBuildingNoCollision", "Static Building (no collision)", "Export as static building without collision"),
             ("StaticBuildingCollision", "Static Building (with collision)", "Export as static building with collision"),
             ("AnimatedBuildingCollisionEffects", "Animated Building (with collision & effects)", "Export as animated building with collision and effects"),
@@ -600,28 +662,28 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
         default="AUTO",
     )  # type: ignore
     export_all_ska_actions: BoolProperty(
-        name="Export All SKA Actions",
-        description="Export all SKA actions associated with the model",
+        name="Include Animation Files",
+        description="Write SKA clips used by this building and its state models, including referenced clips not loaded in Blender",
         default=True,
     )  # type: ignore
     set_model_name_prefix: EnumProperty(
-        name="Model Name Prefix",
-        description="Set a prefix for the exported SKA actions",
+        name="Clip Filenames",
+        description="Choose how exported animation files are named; model references are updated to match",
         items=[
             ("none", "No Prefix", "Export SKA actions without any prefix: idle.ska"),
             ("model_name", "Model Name Prefix", "Prefix SKA actions with the model name: new_model_idle.ska"),
             ("folder_name", "Folder Name Prefix", "Prefix SKA actions with the folder name: new_model_folder_idle.ska"),
-            ("keep_existing", "Keep Existing Prefix", "Keep existing prefixes of imported SKA actions: skel_human_2h_idle.ska"),
+            ("keep_existing", "Keep Imported Names", "Keep existing prefixes of imported SKA actions: skel_human_2h_idle.ska"),
         ],
         default="keep_existing",
     )  # type: ignore
     auto_fix_quad_faces: BoolProperty(
-        name="Auto-fix Quad Faces",
-        description="Automatically fix quad faces that may cause issues in Battleforge",
+        name="Triangulate Faces",
+        description="Convert polygon faces to triangles in the export copy; the original mesh stays editable",
         default=True,
     )  # type: ignore
     mip_maps: EnumProperty(
-        name="Mip Maps",
+        name="Texture Mipmaps",
         description=(
             "Mips are generated per image. Numeric modes are treated as a per-texture maximum "
             "and clamped to what that image can support down to 1x1"
@@ -632,19 +694,36 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Export Settings", icon="EXPORT")
-        layout.prop(self, "model_type")
-        layout.separator()
-        layout.label(text="Mesh Export Settings", icon="MESH_CUBE")
-        layout.prop(self, "split_mesh_by_uv_islands")
-        layout.prop(self, "flip_normals")
-        layout.prop(self, "auto_fix_quad_faces")
-        layout.prop(self, "mip_maps")
-        layout.separator()
-        layout.label(text="SKA Export Settings", icon="ANIM_DATA")
-        layout.prop(self, "export_all_ska_actions")
-        layout.prop(self, "set_model_name_prefix")
-        layout.label(text="Temporary export meshes are cleaned up automatically.")
+        layout.label(text="Export Building", icon="EXPORT")
+        layout.label(text='External Resources');layout.prop(self,'dependency_mode',text='')
+        from .blender.export_validation import target_model,draw_report
+        try:root = target_model(context,'BMG',self.target_uid)
+        except ValueError:root = None
+        sized = bool(root and model_size.factor(root) != 1.)
+        if sized:layout.label(text='Animation files included at Building Size',icon='CHECKMARK')
+        else:layout.prop(self, "export_all_ska_actions")
+        if self.export_all_ska_actions or sized:
+            layout.label(text='Clip Filenames')
+            layout.prop(self, "set_model_name_prefix", text='')
+        layout.prop(self, 'advanced_options', toggle=True)
+        if self.advanced_options:
+            layout.label(text='Model Type')
+            layout.prop(self, "model_type", text='')
+            layout.label(text='Texture Mipmaps')
+            layout.prop(self, "mip_maps", text='')
+            layout.prop(self, "split_mesh_by_uv_islands")
+            layout.prop(self, "flip_normals")
+            layout.prop(self, "auto_fix_quad_faces")
+        if root:draw_report(layout,context,root)
+
+    def check(self, context):
+        from .blender.export_validation import target_model,refresh_report
+        try:
+            root=target_model(context,'BMG',self.target_uid)
+            if root:refresh_report(context,root,model_type=self.model_type,building=True,
+                include_skas=self.export_all_ska_actions,filepath=self.filepath)
+        except ValueError:pass
+        return super().check(context)
 
 
     def invoke(self, context, event):
@@ -655,12 +734,23 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         self.filepath = bpy.path.ensure_ext(root.name.removeprefix("DRSModel_"), ".bmg")
+        self.target_uid=str(root.session_uid)
+        self.check(context)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        from .blender.export_validation import target_model,report_errors
+        try:root=target_model(context,'BMG',self.target_uid)
+        except ValueError as exc:
+            self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        if root is None:
+            self.report({'ERROR'},'Select a building before exporting.');return {'CANCELLED'}
         self.filepath = os.path.splitext(self.filepath)[0] + ".bmg"
-        keywords: list = self.as_keywords(ignore=("filter_glob", "check_existing"))
+        self.check(context)
+        if report_errors(self,context,root):return {'CANCELLED'}
+        keywords: list = self.as_keywords(ignore=("filter_glob", "check_existing", "advanced_options", "target_uid"))
+        keywords['root']=root
         keywords["split_mesh_by_uv_islands"] = self.split_mesh_by_uv_islands
         keywords["flip_normals"] = self.flip_normals
         keywords["keep_debug_collections"] = self.keep_debug_collections
@@ -681,7 +771,7 @@ class ExportBMGModel(bpy.types.Operator, ExportHelper):
         if result == {"FINISHED"}:
             self.report({"INFO"}, "Export successfull.")
         else:
-            self.report({"ERROR"}, "Export failed. Check details in the Log..")
+            if not report_errors(self,context,root):self.report({'ERROR'},'Export failed. Check the export log.')
 
         print_profiling_report()
 
@@ -693,9 +783,11 @@ class ExportSKAFile(bpy.types.Operator, ExportHelper):
     """Export a Battleforge ska animation file"""
 
     bl_idname: str = "export_animation.ska"
-    bl_label: str = "Export SKA"
+    bl_label: str = "Export Animation"
     bl_options = {"REGISTER"}
     filename_ext: str = ".ska"
+    target_collection: StringProperty(options={'HIDDEN','SKIP_SAVE'})
+    target_uid: StringProperty(options={'HIDDEN','SKIP_SAVE'})
 
     filter_glob: StringProperty(
         # type: ignore # ignore
@@ -721,50 +813,32 @@ class ExportSKAFile(bpy.types.Operator, ExportHelper):
     )  # type: ignore
 
     export_tangents: BoolProperty(
-        name="Export Tangents",
-        description="Export tangents for the animation (if available)",
-        default=False,
+        name="Write Curve Tangents",
+        description="Keep cubic curve slopes. Disable only for a zero-tangent diagnostic; use Clip Settings to change interpolation",
+        default=True,
     )  # type: ignore
 
     def invoke(self, context, event):
-        # Retrieve the active collection from the active layer collection
-        active_coll = context.view_layer.active_layer_collection.collection
-        if not active_coll.name.startswith("DRSModel_"):
-            self.report({"ERROR"}, "You haven't selected a DRS model collection")
-            return {"CANCELLED"}
-
-        armature = next((o for o in active_coll.objects if o.type == "ARMATURE"), None)
-        armature_coll = None
-        if armature is None:
-            # Check for an Armature_Collection inside the active collection
-            armature_coll = active_coll.children.get("Armature_Collection")
-            if armature_coll:
-                # Be sure not to take the Control_Rig Armature, but the actual Armature*
-                armature = next(
-                    (o for o in armature_coll.objects if o.type == "ARMATURE" and not o.name.startswith("Control_Rig")), None
-                )
-            else:
-                self.report({"ERROR"}, "No armature collection found in the selected collection")
-                return {"CANCELLED"}
-
-        if armature is None:
-            self.report({"ERROR"}, "No armature found in the selected collection")
-            return {"CANCELLED"}
-
-        for obj in context.view_layer.objects:
-            obj.select_set(False)
-        armature.select_set(True)
-        context.view_layer.objects.active = armature
-
-        bpy.ops.object.mode_set(mode="OBJECT")
-
-        actions = get_actions(armature_coll)
+        from .utilities.artist_context import find_model
+        root = find_model(context,kind='DRS')
+        if root is None:
+            self.report({'ERROR'}, 'Select a mesh or armature belonging to the model to export its animation.')
+            return {'CANCELLED'}
+        rigs = [obj for obj in root.all_objects if obj.type=='ARMATURE' and 'Control_Rig' not in obj.name and not obj.get('_sr_external_preview_rig')]
+        if len(rigs)!=1:
+            self.report({'ERROR'}, 'This model needs one deform armature for animation export.')
+            return {'CANCELLED'}
+        armature = rigs[0]
+        self.target_collection = root.name
+        self.target_uid=str(root.session_uid)
+        actions = get_actions(root)
         if not actions:
             self.report({"ERROR"}, "No actions found in the selected armature")
             return {"CANCELLED"}
 
         # Get the first valid action
-        first_action = next((act for act in actions if act != "None"), None)
+        current = armature.animation_data.action if armature.animation_data else None
+        first_action = current.name if current and current.name in actions else next((act for act in actions if act != "None"), None)
         if first_action is None:
             self.report({"ERROR"}, "No valid actions found in the selected armature")
             return {"CANCELLED"}
@@ -776,13 +850,27 @@ class ExportSKAFile(bpy.types.Operator, ExportHelper):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Export Settings", icon="EXPORT")
-        layout.prop(self, "action", text="Action")
-        layout.prop(self, "export_tangents", text="Export Tangents")
+        layout.label(text='Animation')
+        layout.prop(self, "action", text='')
+        header, body = layout.panel('sr_ska_export_debug', default_closed=True)
+        header.label(text='Debug Export')
+        if body:body.prop(self, "export_tangents")
 
     def execute(self, context):
-        export_ska(context, self.filepath, self.action, export_tangents=self.export_tangents)
-
+        from .utilities.artist_context import find_model
+        if self.target_uid:
+            from .blender.export_validation import target_model
+            try:root=target_model(context,'DRS',self.target_uid)
+            except ValueError as exc:
+                self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        else:root = bpy.data.collections.get(self.target_collection) if self.target_collection else find_model(context,kind='DRS')
+        rigs = [obj for obj in root.all_objects if obj.type=='ARMATURE' and 'Control_Rig' not in obj.name and not obj.get('_sr_external_preview_rig')] if root else []
+        if len(rigs)!=1:
+            self.report({'ERROR'}, 'The original model needs one deform armature. Select it and reopen export.')
+            return {'CANCELLED'}
+        try:export_ska(context, self.filepath, self.action, export_tangents=self.export_tangents, armature=rigs[0])
+        except (ValueError, OSError) as exc:
+            self.report({'ERROR'}, str(exc));return {'CANCELLED'}
         return {"FINISHED"}
 
 
@@ -856,7 +944,11 @@ class DRS_PT_ModelSetup(bpy.types.Panel):
         root=find_model(context)
         if root: self.layout.label(text=root.name.removeprefix('DRSModel_'),icon='OUTLINER_COLLECTION')
         self.layout.operator('scene.new_bf_scene',text='Set Up Model',icon='ADD')
-        if root:self.layout.operator('export_scene.drs',text='Export DRS',icon='EXPORT')
+        if root:
+            if root.get('_sr_format','DRS')=='DRS' and 'sr_impex_meshgrid_blob' not in root:
+                row=self.layout.row();row.enabled=bool(model_size.find_game_orientation(root))
+                row.prop(root,'sr_model_size')
+            model_check.draw_report(self.layout,context,root)
 
 
 class ShowMessagesOperator(bpy.types.Operator):
@@ -909,39 +1001,10 @@ def menu_func_import(self, _context):
 
 
 def menu_func_export(self, _context):
-    self.layout.operator(
-        ExportDRSModel.bl_idname,
-        text="Battleforge Object/Unit (.drs) - "
-        + (IS_DEV_VERSION and "DEV" or "")
-        + " v"
-        + str(bl_info["version"][0])
-        + "."
-        + str(bl_info["version"][1])
-        + "."
-        + str(bl_info["version"][2]),
-    )
-    self.layout.operator(
-        ExportBMGModel.bl_idname,
-        text="Battleforge Building (.bmg) - "
-        + (IS_DEV_VERSION and "DEV" or "")
-        + " v"
-        + str(bl_info["version"][0])
-        + "."
-        + str(bl_info["version"][1])
-        + "."
-        + str(bl_info["version"][2]),
-    )
-    self.layout.operator(
-        ExportSKAFile.bl_idname,
-        text="Battleforge Animation (.ska) - "
-        + (IS_DEV_VERSION and "DEV" or "")
-        + " v"
-        + str(bl_info["version"][0])
-        + "."
-        + str(bl_info["version"][1])
-        + "."
-        + str(bl_info["version"][2]),
-    )
+    self.layout.operator(ExportDRSModel.bl_idname,text='BattleForge Model (.drs)')
+    self.layout.operator(ExportBMGModel.bl_idname,text='BattleForge Building (.bmg)')
+    self.layout.operator(ExportSKAFile.bl_idname,text='BattleForge Animation (.ska)')
+    self.layout.operator('sr_bms.save',text='BattleForge Mesh States (.bms)')
 
 
 def register():
@@ -951,6 +1014,9 @@ def register():
     bpy.utils.register_class(ExportBMGModel)
     bpy.utils.register_class(ExportSKAFile)
     bpy.utils.register_class(NewBFScene)
+    model_check.register()
+    model_size.register()
+    external_resources.register()
     bpy.utils.register_class(DRS_PT_ModelSetup)
     bpy.utils.register_class(ShowMessagesOperator)
     _attach_menus_idempotent()
@@ -980,6 +1046,9 @@ def unregister():
     bpy.utils.unregister_class(ExportSKAFile)
     bpy.utils.unregister_class(NewBFScene)
     bpy.utils.unregister_class(DRS_PT_ModelSetup)
+    model_check.unregister()
+    model_size.unregister()
+    external_resources.unregister()
     bpy.utils.unregister_class(ShowMessagesOperator)
     _detach_menus_safely()
     bpy.utils.unregister_class(MyAddonPreferences)

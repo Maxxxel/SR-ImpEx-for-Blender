@@ -321,12 +321,17 @@ def _hermite_tangent_from_fcurve(
 
 
 def export_ska(context: bpy.types.Context, filepath: str, action_name: str, export_tangents: bool = False,
-               armature: bpy.types.Object = None) -> None:
+               armature: bpy.types.Object = None,model_scale: float = None) -> None:
     """Export the current scene to a .ska file."""
     # Find the Animation Data by the given action name in the current context
     action = bpy.data.actions.get(action_name)
     if action is None:
         raise ValueError(f"Action '{action_name}' not found in the current context.")
+    from pathlib import Path
+    if any(parent.name.lower()=='unpack' for parent in Path(filepath).resolve().parents):
+        raise ValueError('Choose an export folder outside the unpacked source assets.')
+    from sr_impex.blender.export_validation import validate_clip
+    validate_clip(action,context.scene)
     from sr_impex.blender.ska_loop import sync,authored_points
     sync(action)
 
@@ -715,5 +720,7 @@ def export_ska(context: bpy.types.Context, filepath: str, action_name: str, expo
     # Assure filepath has the .ska extension
     if not filepath.endswith(".ska"):
         filepath += ".ska"
+    from sr_impex.utilities.model_size import scale_ska,object_factor
+    scale_ska(ska_file,object_factor(armature) if model_scale is None else model_scale)
     ska_file.write(filepath)
     logger.display()

@@ -245,7 +245,7 @@ def _collect_ska_references(col: bpy.types.Collection) -> list[tuple[str, str | 
     return refs
 
 
-def _resolve_action_from_blob_name(col: bpy.types.Collection, file_or_base: str) -> str:
+def _resolve_action_from_blob_name(col: bpy.types.Collection, file_or_base: str, strict=False) -> str:
     """
     Map 'skel_human_2h_idle1(.ska)' -> actual Action name (e.g. 'idle1').
     Tries:
@@ -270,6 +270,10 @@ def _resolve_action_from_blob_name(col: bpy.types.Collection, file_or_base: str)
         if cand and cand in bpy.data.actions:
             return cand
 
+    if strict:
+        return next((name for name in (s,base,os.path.basename(s),os.path.basename(base))
+                     if name in bpy.data.actions),'')
+
     # fall back to the editor's robust resolver
     try:
         cand = _editor_resolve(s)
@@ -291,14 +295,14 @@ def _resolve_action_from_blob_name(col: bpy.types.Collection, file_or_base: str)
     return ""
 
 
-def _determine_action_for_blob_name(col: bpy.types.Collection, blob_name: str) -> bpy.types.Action | None:
-    resolved_name = _resolve_action_from_blob_name(col, blob_name)
+def _determine_action_for_blob_name(col: bpy.types.Collection, blob_name: str, strict=False) -> bpy.types.Action | None:
+    resolved_name = _resolve_action_from_blob_name(col, blob_name, strict=strict)
     if not resolved_name:
         return None
     act = bpy.data.actions.get(resolved_name)
     if not act:
         return None
-    if isinstance(act.name, str) and "." in act.name:
+    if not strict and isinstance(act.name, str) and "." in act.name:
         base, suffix = act.name.rsplit(".", 1)
         if suffix.isdigit() and base in bpy.data.actions:
             return bpy.data.actions.get(base)
@@ -359,6 +363,7 @@ def _norm_ska_key(name: str | None) -> str:
 def build_ska_export_name_map(
     current_collection: bpy.types.Collection,
     export_prefix: str | None,
+    strict: bool = False,
 ) -> dict[str, str]:
     """
     Build a mapping from normalized blob keys to their final exported SKA basenames
@@ -381,7 +386,7 @@ def build_ska_export_name_map(
             continue
         seen_keys.add(key)
 
-        act = _determine_action_for_blob_name(current_collection, blob_name)
+        act = _determine_action_for_blob_name(current_collection, blob_name, strict=strict)
 
         # Reuse the already chosen exported basename when this key resolves to
         # an Action we already processed via another alias.

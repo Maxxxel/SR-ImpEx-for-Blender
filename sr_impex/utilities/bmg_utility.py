@@ -5,6 +5,8 @@ This module handles loading and importing BMG files into Blender.
 BMG files define building layouts with modular grids and state-based meshes.
 """
 
+from sr_impex.blender.asset_resolution import import_file
+from sr_impex.blender.asset_resolution import import_file
 import os
 import json
 from io import BytesIO
@@ -59,7 +61,7 @@ def process_debris_import(state_based_mesh_set, source_collection, dir_name, bas
         )
 
         # Load and parse the XML file.
-        xml_file_path = os.path.join(dir_name, destruction_state.file_name)
+        xml_file_path = import_file(dir_name, destruction_state.file_name)
         with open(xml_file_path, "r", encoding="utf-8") as file:
             xml_file = file.read()
         xml_root = ET.fromstring(xml_file)
@@ -69,7 +71,7 @@ def process_debris_import(state_based_mesh_set, source_collection, dir_name, bas
             resource = element.attrib.get("resource")
             name = element.attrib.get("name")
             if resource and name:
-                debris_drs_file = DRS().read(os.path.join(dir_name, "meshes", resource))
+                debris_drs_file = DRS().read(import_file(dir_name, "meshes/"+resource))
                 for mesh_index in range(debris_drs_file.cdsp_mesh_file.mesh_count):
                     # Create the mesh data and object.
                     mesh_data = create_static_mesh(
@@ -90,6 +92,9 @@ def process_debris_import(state_based_mesh_set, source_collection, dir_name, bas
 
                     # Link the debris mesh object to the collection.
                     state_collection.objects.link(mesh_object)
+                    setup_material_parameters(mesh_object,debris_drs_file,mesh_index)
+                    from sr_impex.utilities.asset_package import tag_mesh
+                    tag_mesh(mesh_object,import_file(dir_name,'meshes/'+resource),state_collection.name+'|'+name,mesh_index)
 
 
 def import_debris_from_xml(xml_file_path: str, dir_name: str, base_name: str, collection_name: str) -> bpy.types.Collection:
@@ -117,7 +122,7 @@ def import_debris_from_xml(xml_file_path: str, dir_name: str, base_name: str, co
         resource = element.attrib.get("resource")
         name = element.attrib.get("name")
         if resource and name:
-            debris_drs_file = DRS().read(os.path.join(dir_name, "meshes", resource))
+            debris_drs_file = DRS().read(import_file(dir_name, "meshes/"+resource))
             for mesh_index in range(debris_drs_file.cdsp_mesh_file.mesh_count):
                 # Create the mesh data and object
                 mesh_data = create_static_mesh(
@@ -138,6 +143,9 @@ def import_debris_from_xml(xml_file_path: str, dir_name: str, base_name: str, co
 
                 # Link the debris mesh object to the collection
                 debris_collection.objects.link(mesh_object)
+                setup_material_parameters(mesh_object,debris_drs_file,mesh_index)
+                from sr_impex.utilities.asset_package import tag_mesh
+                tag_mesh(mesh_object,import_file(dir_name,'meshes/'+resource),debris_collection.name+'|'+name,mesh_index)
 
     return debris_collection
 
@@ -204,7 +212,7 @@ def create_meshset_structure(
             state_col["state_type"] = f"S{mesh_state.state_num}"
             state_col["mesh_set_index"] = meshset_index
             state_col["bmg_cell_index"] = meshset_index
-            state_col["bmg_state_id"] = mesh_state.state_id
+            state_col["bmg_state_id"] = mesh_state.state_id if mesh_state.state_id<=0x7fffffff else str(mesh_state.state_id)
             state_col["bmg_state_fx"] = mesh_state.fx_file
             state_col["bmg_resource_file"] = mesh_state.resource_file
             states_col.children.link(state_col)
@@ -214,10 +222,21 @@ def create_meshset_structure(
             state_col.children.link(meshes_col)
 
             # Load DRS file
-            resource_path = os.path.join(dir_name, mesh_state.drs_file)
+            resource_path = import_file(dir_name, mesh_state.drs_file)
             drs_file: DRS = DRS().read(resource_path)
             from sr_impex.utilities.building_export import persist_resource
             persist_resource(state_col, resource_path, drs_file)
+            state_armature=armature_object
+            if armature_object and drs_file.csk_skeleton:
+                from sr_impex.utilities.resource_container import payload_bytes
+                source_skeleton=payload_bytes(drs_file.csk_skeleton).hex()
+                if source_skeleton!=armature_object.data.get('_sr_bmg_control_skeleton'):
+                    state_armature,_=setup_armature(state_col,drs_file,locator_prefix='State Bind ')
+                    state_armature['_sr_bmg_pose_instance']=True
+                    state_armature['_sr_bmg_binding_rig']=True
+                    state_armature.hide_select=True;state_armature.hide_render=True
+                    state_armature.hide_set(True)
+            state_col['_sr_bmg_binding_checked']=True
 
             # Import collision shapes if present
             # S0 (undamaged): only import if import_s0_collision_shapes is True (BMG-level shapes apply to all S0)
@@ -242,7 +261,7 @@ def create_meshset_structure(
                     mesh_index,
                     os.path.dirname(resource_path),
                     base_name,
-                    armature_object,
+                    state_armature,
                 )
                 setup_material_parameters(mesh_object, drs_file, mesh_index)
                 meshes_col.objects.link(mesh_object)
@@ -256,7 +275,7 @@ def create_meshset_structure(
 
         # Import debris from each destruction state XML
         for destruction_state in destruction_states:
-            xml_file_path = os.path.join(dir_name, destruction_state.file_name)
+            xml_file_path = import_file(dir_name, destruction_state.file_name)
             if os.path.exists(xml_file_path):
                 debris_state_name = f"S{destruction_state.state_num}_Debris"
                 debris_state_col = import_debris_from_xml(
@@ -355,7 +374,7 @@ def import_state_based_mesh_set(
                 mesh_collection, state_collection_name
             )
             # Load the DRS Files
-            drs_file: DRS = DRS().read(os.path.join(dir_name, mesh_set.drs_file))
+            drs_file: DRS = DRS().read(import_file(dir_name, mesh_set.drs_file))
 
             if not armature_object:
                 armature_object, bone_list = setup_armature(source_collection, drs_file)
@@ -419,7 +438,7 @@ def import_state_based_mesh_set(
                     for animation_key in bmg_file.animation_set.mode_animation_keys:
                         for variant in animation_key.animation_set_variants:
                             ska_file: SKA = SKA().read(
-                                os.path.join(dir_name, variant.file)
+                                import_file(dir_name, variant.file)
                             )
                             import_ska_animation(
                                 ska_file,
@@ -501,12 +520,14 @@ def import_mesh_set_grid(
                 # Try to get skeleton from first available mesh state
                 for mesh_state in module.state_based_mesh_set.mesh_states:
                     if mesh_state.version == 1 and mesh_state.resource_file:
-                        file_path = os.path.join(dir_name, mesh_state.drs_file)
+                        file_path = import_file(dir_name, mesh_state.drs_file)
                         drs_file = DRS().read(file_path)
                         if drs_file.csk_skeleton is not None:
                             armature_object, bone_list = setup_armature(
                                 source_collection, drs_file
                             )
+                            from sr_impex.utilities.resource_container import payload_bytes
+                            armature_object.data['_sr_bmg_control_skeleton']=payload_bytes(drs_file.csk_skeleton).hex()
                             break
 
             # Create structured MeshSet with all states organized hierarchically
@@ -554,7 +575,7 @@ def import_mesh_set_grid(
             if import_ik_atlas and armature_object is not None and bone_list is not None:
                 for mesh_state in module.state_based_mesh_set.mesh_states:
                     if mesh_state.version == 1 and mesh_state.resource_file:
-                        file_path = os.path.join(dir_name, mesh_state.drs_file)
+                        file_path = import_file(dir_name, mesh_state.drs_file)
                         drs_file = DRS().read(file_path)
                         if (
                             drs_file.csk_skeleton is not None
@@ -597,6 +618,8 @@ def load_bmg(
     """
     start_time = time.time()
     dir_name = os.path.dirname(filepath)
+    from sr_impex.blender.asset_resolution import library as model_library
+    model_library(context,filepath).refresh()
     base_name = os.path.basename(filepath).split(".")[0]
     source_collection: bpy.types.Collection = bpy.data.collections.new(
         "DRSModel_" + base_name
@@ -635,10 +658,10 @@ def load_bmg(
         source_collection.children.link(ground_decal_collection)
         # Load the DRS Files
         ground_decal: DRS = DRS().read(
-            os.path.join(dir_name, bmg_file.mesh_set_grid.ground_decal)
+            import_file(dir_name, bmg_file.mesh_set_grid.ground_decal)
         )
         persist_resource(ground_decal_collection,
-            os.path.join(dir_name, bmg_file.mesh_set_grid.ground_decal), ground_decal)
+            import_file(dir_name, bmg_file.mesh_set_grid.ground_decal), ground_decal)
         # Load the Meshes
         for mesh_index in range(ground_decal.cdsp_mesh_file.mesh_count):
             # Create the Mesh Data
@@ -760,11 +783,15 @@ def load_bmg(
                 )
                 # We need to move two directory up to find the construction folder
                 construction_dir = os.path.join(dir_name, "..", "..", "construction")
+                # Resolve portable construction resources before installed originals.
+                if slocator.file_name.lower().endswith((".bms",".drs")):
+                    construction_path=import_file(dir_name,slocator.file_name)
+                    construction_dir=os.path.dirname(construction_path)
                 # Check for file ending (DRS or BMS)
 
                 if slocator.file_name.endswith(".bms"):
                     bms_file: BMS = BMS().read(
-                        os.path.join(construction_dir, slocator.file_name)
+                        construction_path
                     )
                     module_name = slocator.class_type + "_" + str(slocator.bone_id)
                     import_state_based_mesh_set(
@@ -786,7 +813,7 @@ def load_bmg(
                     )
                 elif slocator.file_name.endswith(".drs"):
                     drs_file: DRS = DRS().read(
-                        os.path.join(construction_dir, slocator.file_name)
+                        construction_path
                     )
                     for mesh_index in range(drs_file.cdsp_mesh_file.mesh_count):
                         # Create the Mesh Data
@@ -834,7 +861,7 @@ def load_bmg(
         with ensure_mode("POSE"):
             for animation_key in bmg_file.animation_set.mode_animation_keys:
                 for variant in animation_key.animation_set_variants:
-                    ska_file: SKA = SKA().read(os.path.join(dir_name, variant.file))
+                    ska_file: SKA = SKA().read(import_file(dir_name, variant.file))
                     # Create the Animation
                     import_ska_animation(
                         ska_file,
@@ -871,7 +898,14 @@ def load_bmg(
         if col.name.startswith('CollisionShapes_Collection'):
             col['_bmg_collision_fingerprint'] = collision_fingerprint(col)
 
+    from sr_impex.blender.external_resources import remember_imported
+    remember_imported(source_collection)
     # Print the Time Measurement
+    from sr_impex.blender.building_placement import ensure as place_building
+    place_building(source_collection,bmg_file.mesh_set_grid,importing=True)
+    for col in source_collection.children_recursive:
+        if col.name.startswith('CollisionShapes_Collection'):
+            col['_bmg_collision_fingerprint']=collision_fingerprint(col)
     logger.log(
         f"Imported {base_name} in {time.time() - start_time:.2f} seconds.",
         "Import Time",
@@ -924,11 +958,11 @@ def create_mesh_set_grid(source_collection=None):
 def save_bmg(context, filepath, split_mesh_by_uv_islands=True, flip_normals=False,
              keep_debug_collections=False, model_type="AUTO", model_name="",
              export_all_ska_actions=True, set_model_name_prefix="keep_existing",
-             auto_fix_quad_faces=True, mip_maps="auto"):
+             auto_fix_quad_faces=True, mip_maps="auto", root=None,dependency_mode='CUSTOM'):
     """Export state meshes, textures and BMG metadata as a validated package."""
     from sr_impex.utilities.building_export import export_building
     try:
-        manifest = export_building(context, filepath,
+        manifest = export_building(context, filepath, root=root,dependency_mode=dependency_mode,
             split_mesh_by_uv_islands=split_mesh_by_uv_islands,
             flip_normals=flip_normals, model_type=model_type,
             export_all_ska_actions=export_all_ska_actions,
@@ -938,6 +972,9 @@ def save_bmg(context, filepath, split_mesh_by_uv_islands=True, flip_normals=Fals
         import traceback
         traceback.print_exc()
         logger.log(str(exc), "Building Export Error", "ERROR")
+        if root:
+            report=context.window_manager.sr_model_report;report.root=root
+            issue=report.issues.add();issue.severity='ERROR';issue.message='Building resources: '+str(exc)
         logger.display()
         return {"CANCELLED"}
     external = len(manifest["external_references"])

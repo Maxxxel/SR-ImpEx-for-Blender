@@ -45,19 +45,10 @@ TRANSITIONS = "bmg_transitions_json"
 
 def find_building(context):
     """Resolve the building from an active mesh, state or model collection."""
-    active = context.view_layer.active_layer_collection.collection
-    candidates = [c for c in bpy.data.collections if MESHGRID_BLOB_KEY in c]
-    matches = [c for c in candidates if active == c or active in c.children_recursive]
-    if len(matches) == 1:
-        return matches[0]
-    obj = context.object
-    if obj:
-        matches = [c for c in candidates if obj.name in c.all_objects]
-        if len(matches) == 1:
-            return matches[0]
-    if len(candidates) == 1:
-        return candidates[0]
-    raise ValueError("Select a mesh or collection belonging to one BMG building")
+    from sr_impex.utilities.artist_context import find_model
+    model=find_model(context,kind='BMG')
+    if model is not None:return model
+    raise ValueError('Select a mesh or collection belonging to one BMG building')
 
 
 def persist_resource(collection, filepath, drs=None):
@@ -188,6 +179,9 @@ def raw_game_matrix(obj):
 
 
 def game_matrix(obj):
+    from sr_impex.blender.building_placement import resource_matrix
+    placed=resource_matrix(obj)
+    if placed is not None:return placed
     result = raw_game_matrix(obj)
     baseline = obj.get("_bmg_import_basis")
     if baseline is not None:
@@ -202,7 +196,7 @@ def collision_fingerprint(collection):
     records = []
     for obj in collection.all_objects:
         if obj.type == 'MESH':
-            records.append((obj.name, [round(v, 6) for row in raw_game_matrix(obj) for v in row],
+            records.append((obj.name, [round(v, 6) for row in game_matrix(obj) for v in row],
                 [[round(v, 6) for v in vertex.co] for vertex in obj.data.vertices]))
     return hashlib.sha256(json.dumps(sorted(records)).encode('utf8')).hexdigest()
 
@@ -295,8 +289,10 @@ def prepared_meshes(state, options):
     created, meshes = [], []
     try:
         for original in render:
+            from sr_impex.blender.editors.material_flow_editor import is_preview_wind_modifier
+            from sr_impex.blender.material_distortion import is_distortion_modifier
             unsupported = [m.name for m in original.modifiers if m.type != 'ARMATURE' and m.show_render
-                and not (m.type == 'NODES' and m.node_group and m.node_group.name.startswith('WindEffectTree'))]
+                and not is_preview_wind_modifier(m) and not is_distortion_modifier(m)]
             if unsupported:
                 raise ValueError(f"Apply mesh modifiers before export on {original.name}: {', '.join(unsupported)}")
             used = sorted({p.material_index for p in original.data.polygons})
@@ -419,6 +415,8 @@ def export_resource(root, state, path, options):
             jointmap = du.create_cdsp_joint_map(bool(rig), mesh_bones, bone_map)
             if rig:
                 meshfile = du.update_mesh_file_root_reference(meshfile, mesh_bones)
+            from sr_impex.utilities.resource_editing import preserve_mesh_file_layout
+            preserve_mesh_file_layout(state,meshfile)
             replacements.update(CGeoMesh=du.create_cgeo_mesh(unified),
                 CGeoOBBTree=du.create_cgeo_obb_tree(unified), CDspMeshFile=meshfile, CDspJointMap=jointmap)
             if rig:
@@ -437,6 +435,10 @@ def export_resource(root, state, path, options):
                 before = state.get('_bmg_original_' + BLOB_KEY)
                 if before is None or json.loads(before) != json.loads(state[BLOB_KEY]):
                     replacements['CDrwLocatorList'] = blob_to_cdrw(json.loads(state[BLOB_KEY]))
+                if rig:
+                    from sr_impex.utilities.skeleton_metadata import remap_locator_joints
+                    replacements['CDrwLocatorList']=remap_locator_joints(state,
+                        blob_to_cdrw(json.loads(state[BLOB_KEY])),rig,bone_map)
             if source:
                 _, _, _, _, entries = container_nodes(source)
                 names = {entry[0] for entry in entries.values()}
@@ -455,6 +457,14 @@ def export_resource(root, state, path, options):
                 parsed.nodes += [Node().read(stream) for _ in range(count - 1)]
                 payloads = {}
                 for index, (name, _, _) in entries.items():
+                    # The engine uses the legacy list only when no modern list exists.
+                    if name == 'CGdLocatorList' and 'CDrwLocatorList' not in names:
+                        replacement = replacements.get('CDrwLocatorList')
+                        if replacement is not None:
+                            from struct import unpack_from
+                            replacement.magic = unpack_from('<i', source, entries[index][1])[0]
+                            payloads[index] = payload_bytes(replacement)
+                        continue
                     if name not in replacements:
                         continue
                     if name == 'collisionShape' and not parsed.is_collision_primitive_child(index):
@@ -479,6 +489,11 @@ def export_resource(root, state, path, options):
                 drs.update_offsets()
                 drs.save(str(path))
             # Re-read before publishing any output, including the geometry bounds.
+            from sr_impex.blender.model_size import factor
+            from sr_impex.utilities.model_size import scale_export_metadata
+            size=factor(root)
+            if size!=1.:
+                path.write_bytes(scale_export_metadata(path.read_bytes(),size,bool(collision_col)))
             result = DRS().read(str(path))
             if result.cdsp_mesh_file.mesh_count != meshfile.mesh_count:
                 raise ValueError("State resource validation failed")
@@ -575,6 +590,11 @@ def export_building(context, filepath, root=None, **options):
     from sr_impex.utilities import drs_utility as du
     root = root or find_building(context)
     destination = Path(filepath).with_suffix('.bmg').resolve()
+    from sr_impex.blender.export_validation import refresh_report
+    issues=refresh_report(context,root,model_type=options.get('model_type','AUTO'),building=True,
+        include_skas=options.get('export_all_ska_actions',True),filepath=filepath)
+    errors=[i.message for i in issues if i.severity=='ERROR']
+    if errors:raise ValueError(errors[0])
     if context.mode not in ('OBJECT', 'POSE'):
         raise ValueError('Leave Edit Mode before exporting a building')
     if any(parent.name.lower() == 'unpack' for parent in destination.parents):
@@ -586,6 +606,14 @@ def export_building(context, filepath, root=None, **options):
         if destination.is_relative_to(asset_root):
             raise ValueError("Choose a separate export folder; imported game assets are read only")
     grid = create_grid(root)
+    from sr_impex.blender.building_placement import ensure as place_building
+    place_building(root,grid)
+    context.view_layer.update()
+    from sr_impex.blender.model_size import factor
+    from sr_impex.utilities.model_size import scale_payload
+    size=factor(root)
+    grid.module_distance*=size
+    scale_payload('CDrwLocatorList',grid.cdrw_locator_list,size)
     raw = original_bytes(root)
     building = BMG().read_bytes(raw) if raw else None
     collision_col = child(root, 'CollisionShapes_Collection')
@@ -645,9 +673,11 @@ def export_building(context, filepath, root=None, **options):
             building.collision_shape = export_collision(root)
         elif 'collisionShape' in nodes and building.collision_shape is None:
             building.collision_shape = CollisionShape()
+        elif building.collision_shape is not None and size!=1.:
+            scale_payload('collisionShape',building.collision_shape,size)
         if ANIM_BLOB_KEY in root:
             blob = json.loads(root[ANIM_BLOB_KEY])
-            rigs = [o for o in root.all_objects if o.type == 'ARMATURE' and 'Control_Rig' not in o.name]
+            rigs = [o for o in root.all_objects if o.type == 'ARMATURE' and 'Control_Rig' not in o.name and not o.get('_sr_bmg_pose_instance')]
             rig = rigs[0] if rigs else None
             if 'AnimationSet' not in nodes and node_policy.get('AnimationSet')!='ADD':
                 raise ValueError("Animation data needs an animated building layout")
@@ -658,12 +688,18 @@ def export_building(context, filepath, root=None, **options):
                 baseline = du.animset_to_blob(building.animation_set)
                 baseline['timings'] = du.animtimings_to_blob(building.animation_timings) if building.animation_timings else []
                 original_blob = json.dumps(baseline)
-            if original_blob is None or json.loads(original_blob) != blob:
-                bone_map = du.create_bone_map(rig) if rig else {}
-                updated = du.create_animation_set(name, rig, bone_map, {ANIM_BLOB_KEY: current_blob})
+            bone_map = du.create_bone_map(rig) if rig else {}
+            updated = du.create_animation_set(name, rig, bone_map, {ANIM_BLOB_KEY: current_blob})
+            from sr_impex.blender.editors.ik_atlas_editor import has_authoring_data
+            ik_represented = has_authoring_data(rig)
+            ik_changed = bool(ik_represented and building.animation_set and
+                [payload_bytes(a) for a in building.animation_set.ik_atlases] !=
+                [payload_bytes(a) for a in updated.ik_atlases])
+            if original_blob is None or json.loads(original_blob) != blob or ik_changed:
                 timings = du.blob_to_animationtimings(blob)
                 if original_blob and building.animation_set:
                     baseline = du.create_animation_set(name, rig, bone_map, {ANIM_BLOB_KEY: original_blob})
+                    if ik_represented:baseline.ik_atlases=building.animation_set.ik_atlases
                     building.animation_set = merge_editor_changes(building.animation_set, baseline, updated)
                     old_timings = du.blob_to_animationtimings(json.loads(original_blob))
                     building.animation_timings = merge_editor_changes(building.animation_timings, old_timings, timings) if building.animation_timings else timings
@@ -682,8 +718,11 @@ def export_building(context, filepath, root=None, **options):
                 ('AnimationTimings', 'animation_timings', AnimationTimings), ('EffectSet', 'effect_set', EffectSet)]:
             if node in nodes and getattr(building, attr) is None:
                 setattr(building, attr, factory())
+        if size!=1.:
+            if building.animation_set:scale_payload('AnimationSet',building.animation_set,size)
+            if building.effect_set:scale_payload('EffectSet',building.effect_set,size)
         # Export actions from the original model context (no scene duplication).
-        if options.get('export_all_ska_actions', True) and ANIM_BLOB_KEY in root:
+        if (size!=1. or options.get('export_all_ska_actions', True)) and ANIM_BLOB_KEY in root:
             layer = context.view_layer.active_layer_collection
             def find_layer(node):
                 if node.collection == root:
@@ -697,11 +736,12 @@ def export_building(context, filepath, root=None, **options):
                 prefix_mode = options.get('set_model_name_prefix', 'keep_existing')
                 prefix = name if prefix_mode == 'model_name' else destination.parent.name if prefix_mode == 'folder_name' else '' if prefix_mode == 'none' else None
                 mapping = build_ska_export_name_map(root, prefix)
-                du.export_ska_actions_all(str(stage), root, context, mapping, export_tangents=True, armature=rig)
+                du.export_ska_actions_all(str(stage), root, context, mapping, export_tangents=True, armature=rig,model_scale=size)
                 # Only rename references whose edited action actually exported.
                 mapping = {key: value for key, value in mapping.items() if (stage / (value + '.ska')).is_file()}
                 if building.animation_set:
-                    du._apply_ska_name_map_to_animation_set(building.animation_set, mapping)
+                    crc_map=du._apply_ska_name_map_to_animation_set(building.animation_set, mapping)
+                    du._remap_timing_animation_crcs(building.animation_timings, crc_map)
                 if building.effect_set:
                     du._apply_ska_name_map_to_effect_set(building.effect_set, mapping)
             finally:
@@ -710,13 +750,20 @@ def export_building(context, filepath, root=None, **options):
         final_path=stage/destination.name
         final_path.write_bytes(apply_node_policy(final_path.read_bytes(),root))
         building=BMG().read(str(final_path))
-        _copy_dependencies(stage, [(building, source_dir, stage)] + dependency_contexts, manifest)
+        from sr_impex.blender.external_resources import package_resources
+        outputs=[(destination.name,source_path or str(destination))]
+        outputs.extend((row['resource'],str((state_collections(root)[(row['cell'],row['state'])]).get(SOURCE_PATH) or source_path or destination)) for row in manifest['states'])
+        if grid.ground_decal and (stage/grid.ground_decal).is_file():
+            outputs.append((grid.ground_decal,str(ground.get(SOURCE_PATH) or source_path or destination)))
+        assets=package_resources(context,root,stage,outputs,options.get('dependency_mode','CUSTOM'),options,name)
+        manifest['external_references'].extend(r['reference'] for r in assets['resources'] if not r['included'])
+        manifest['external_references'].extend(r['reference'] for r in assets['missing'])
         # State/decal DRS references are required; optional installed-game FX
         # references are listed separately for developers in the manifest.
         required = [grid.ground_decal] if grid.ground_decal else []
         required += [s.resource_file for m in grid.mesh_modules if m.has_mesh_set
                      for s in m.state_based_mesh_set.mesh_states if s.version == 1 and s.resource_file]
-        for ref in required:
+        for ref in required if options.get('dependency_mode','CUSTOM')!='NONE' else []:
             if not (stage / ref.replace('\\', '/')).is_file():
                 raise ValueError(f"Missing required building resource: {ref}")
         for value in resources:

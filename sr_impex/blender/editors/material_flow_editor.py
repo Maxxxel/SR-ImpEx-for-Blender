@@ -788,6 +788,11 @@ def _active_mesh(ctx) -> bpy.types.Object | None:
         return o
     return None
 
+def is_preview_wind_modifier(mod):
+    return bool(mod.type=='NODES' and mod.node_group and
+        (mod.node_group.get('_sr_engine_wind_version') or mod.node_group.name.startswith('WindEffectTree')))
+
+
 def _find_wind_modifier(obj: bpy.types.Object) -> bpy.types.Modifier | None:
     if not obj or obj.type != 'MESH':
         return None

@@ -88,7 +88,7 @@ class Constraint:
     Default: <Constraint index="2" RightAngle="360.00000000" RightDampStart="360.00000000" LeftAngle="-360.00000000" LeftDampStart="-360.00000000" DampRatio="0.00000000" />
     """
 
-    # Values are saved in RAD but are DEG
+    # Binary angles are radians; Blender displays ANGLE properties in degrees.
     revision: int = 1  # verified
     left_angle: float = -6.283185
     right_angle: float = 6.283185
@@ -142,10 +142,10 @@ class IKJointConstraint:
 
     identifier: int = 0  # Skeleton joint index, not the CRC animation joint key
     version: int = 2
-    axis: int = 2  # Always 2
+    axis: int = 2  # XYZ bitmask: X=1, Y=2, Z=4; stock default Y.
     chain_order: int = 0  # Order of Execution in the Bone Chain
     constraints: List[Constraint] = field(default_factory=list)  # Always 3!
-    purpose_flags: int = 0  # 1, 2, 3, 6, 7: mostly 3, but what is it used for?
+    purpose_flags: int = 3  # LookAt=1, CurveWalking=2, Inverted=4; legacy default 3.
 
     @property
     def joint_index(self) -> int:
@@ -159,6 +159,7 @@ class IKJointConstraint:
         """Reads the IKAtlas from the buffer"""
         self.identifier = unpack("i", file.read(4))[0]
         self.version = unpack("h", file.read(2))[0]
+        self.purpose_flags = 3
         if self.version >= 1:
             self.axis, self.chain_order = unpack("ii", file.read(8))
             self.constraints = [Constraint().read(file) for _ in range(3)]

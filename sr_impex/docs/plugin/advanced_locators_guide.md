@@ -2,6 +2,11 @@
 
 Locators are attachment points for effects, projectiles, health bars and model parts.
 
+Use a locator for **where** an effect or projectile is attached. Use an
+animation marker for **when** a supported gameplay event occurs; adding a
+locator alone does not create that event. See the
+[Animation Set Guide](advanced_abilities_guide.md#4-place-a-spawn-or-attack-marker).
+
 ## Edit a locator
 
 1. Select your model and open **DRS Editor → Locator Editor**.
@@ -10,6 +15,8 @@ Locators are attachment points for effects, projectiles, health bars and model p
 4. Click **Apply Changes**.
 5. Move or rotate the marker in the viewport, then click **Save Placement**.
 6. Save your `.blend` and export the model.
+
+[![Locator Editor with Firedancer's Persistent Figure FX attached to Skeleton](../assets/images/guides/editors/locator.png)](../assets/images/guides/editors/locator.png)
 
 The list stays short; scroll to see more entries. **−** beside the list removes the selected locator record and its marker. Only relevant fields appear below the list. Hover over **Attach to** for a description of each choice.
 
@@ -25,7 +32,10 @@ Changing an attachment starts the locator at its new attachment's origin. Changi
 
 For imported models, keep the original attachment unless you intend to change it. **Skeleton** does not mean the first or root bone. Firedancer uses it for one persistent effect whose internal emitters attach to her head and hands.
 
-The old checkbox stored **Model as -1** and **Skeleton as -2**. These are real engine attachment modes. The new names replace the numeric checkbox; imported values are preserved.
+??? info "Imported attachments"
+    Older lists use the same editor. Export selects the record layout needed
+    for your changes. The former numeric options **-1** and **-2** are now
+    **Model** and **Skeleton**; keep the imported choice unless changing the attachment.
 
 ## Choose and preview an effect
 
@@ -35,7 +45,14 @@ The old checkbox stored **Model as -1** and **Skeleton as -2**. These are real e
 4. **Preview** auditions the resource. **Use Resource** updates the draft filename; **Cancel** keeps the previous one.
 5. Click **Apply Changes**, then **Update Preview**. Press **Space** to play the timeline.
 
-**Audio** and **Live Update** sit below the preview button. Live Update refreshes resource edits after you pause editing. **×** beside Update Preview clears the model's generated FX and audio. State-triggered effects require the corresponding game state; they are not automatically played as persistent effects.
+[![Shared Effect Selector with grouped resources and a Preview button](../assets/images/guides/editors/selector.png)](../assets/images/guides/editors/selector.png)
+
+**Effects** switches this model's cached FX preview on or off, including its sound.
+The model animation continues. **Sound** mutes only the preview audio. Both
+switches also control the same model's Effect Set previews and do not change exports.
+**Live Update** refreshes resource edits after you pause editing. **×** beside
+Update Preview removes the generated preview. State-triggered effects require
+the corresponding game state; they are not automatically played as persistent effects.
 
 Firedancer's Idle fire comes from her persistent locator, not an Idle EffectSet entry. It can play without an animation event.
 
@@ -61,4 +78,4 @@ Categories are filename hints. The source effect files remain external assets; a
 | Export uses an old position | Save Placement before exporting. |
 | The effect is missing | Check the library path and resource filename, then Update Preview. Game-state FX may require their activation state. |
 
-See the [Effects Guide](advanced_effects_guide.md) for animation-triggered effects and sounds, and the [Unit Creation Guide](unit_creation_buide.md) for the full workflow.
+See the [Effects Guide](advanced_effects_guide.md) for animation-triggered effects and sounds, and the [Unit Guide](unit_creation_buide.md) for the full workflow.

@@ -8,6 +8,19 @@ import math
 import random
 
 
+def billboard_uvs(columns,rows,cell,offset=(0.,0.),zoom=(1.,1.)):
+    """BF SM4 VS20: centered zoom/offset before atlas placement.
+
+    1008B150 packs (2*offset.x, 2*offset.y, 1/zoom.x, 1/zoom.y),
+    clamping each zoom to .01. Convert D3D's downward V to Blender UVs.
+    This is slot 0 only; slot 1's mask always uses the full quad.
+    """
+    zx,zy=max(.01,zoom[0]),max(.01,zoom[1])
+    return tuple((((u-.5)/zx+offset[0]+.5+cell%columns)/columns,
+                  ((v-.5)/zy-offset[1]+.5+rows-1-cell//columns)/rows)
+                 for u,v in ((0.,0.),(1.,0.),(1.,1.),(0.,1.)))
+
+
 def components(value):
     if hasattr(value, 'x'):
         return (value.x, value.y, value.z)
@@ -70,6 +83,9 @@ def sample(track, elapsed, duration=1., absolute=None, size=1., power=1., random
     keys = track.entries
     if not keys:
         raise ValueError('FX track has no keys')
+    if getattr(track, 'quaternion_keys', False):
+        from .effect_rotation import sample as sample_rotation
+        return sample_rotation(track, elapsed, duration)
     if len(keys)==1:
         return components(keys[0].data)
     return sample_keys(track,address_time(track,elapsed,duration,absolute,size,power,random_value))
@@ -128,7 +144,7 @@ class TrackSet:
     def __init__(self, element, warn=lambda message:None):
         self.groups={}
         self.warn=warn
-        for track in element.tracks:
+        for track in getattr(element, 'tracks', ()):
             if track.evaluation_type==0:
                 self.groups.setdefault(track.track_type,[]).append(track)
                 if track.track_dim in (4,5,6) and len(track.entries)>1:

@@ -11,9 +11,9 @@ from sr_impex.blender.animation_utils import assign_action_compat,ensure_fcurve_
 def armature(context):
     obj=context.object
     if obj:
-        if obj.type=='ARMATURE' and 'Control_Rig' not in obj.name:return obj
+        if obj.type=='ARMATURE' and 'Control_Rig' not in obj.name and not obj.get('_sr_bmg_pose_instance'):return obj
         if obj.type=='MESH':return obj.find_armature()
-    return next((o for o in context.collection.all_objects if o.type=='ARMATURE' and 'Control_Rig' not in o.name),None)
+    return next((o for o in context.collection.all_objects if o.type=='ARMATURE' and 'Control_Rig' not in o.name and not o.get('_sr_bmg_pose_instance')),None)
 
 
 def action(context):

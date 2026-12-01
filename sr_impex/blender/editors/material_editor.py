@@ -14,8 +14,9 @@ from bpy_extras.io_utils import ImportHelper
 
 from sr_impex.blender.material_preview import MARKER, TEXTURE_LABELS, build_material
 from sr_impex.utilities.material_schema import (catalog, schema, parameter_name, signed16,
-    signed32, DEFAULT_ID, COLOR_ID, PARAM_ID, NORMAL_ID, REF_ID, FLUID_ID, ENV_ID, FLOW_IDS, flow_timeline,FlowSequence,
+    signed32, DEFAULT_ID, COLOR_ID, PARAM_ID, NORMAL_ID, REF_ID, FLUID_ID, ENV_ID, DISTORTION_ID, FLOW_IDS, flow_timeline,FlowSequence,
     preview_texture_routes, scalar_in_range)
+from sr_impex.blender.material_distortion import guard_distortion_paint, sync_distortion
 from sr_impex.definitions.mesh_definitions import (Material, Materials, Textures, Texture,
     Refraction, Flow, EmptyString, LevelOfDetail)
 
@@ -70,7 +71,7 @@ def _flow_reset(*_):
 _FLOW_HANDLERS=(('animation_playback_pre',_flow_play_start),('animation_playback_post',_flow_play_stop),
     ('render_init',_flow_render_start),('render_complete',_flow_render_end),
     ('render_cancel',_flow_render_end),('load_post',_flow_reset))
-ROUTING_VERSION=3
+ROUTING_VERSION=5
 PAINT_WIND_STATE='_sr_paint_wind_viewport'
 TYPE_ITEMS=[(m['name'],f"{m['name']} ({m['id']})",'BattleForge engine handler; preview coverage varies',
              int(m['id'],16)+(0x10000 if m['name']=='ReflectRefract' else 0)) for m in catalog()]
@@ -87,6 +88,24 @@ SCALAR_NAMES={0x63737431:'Smoothness',0x63737432:'Metalness',0x63737433:'Reflect
     0x73637468:'Scratch',0x63737437:'Specular Scale',0x63737438:'Wind Response',
     0x63737439:'Wind Height',0x73636477:'Depth Write Threshold',0x63737441:'Saturation'}
 DEFAULT_FLOW=dict(zip(FLOW_IDS,((0,1,0,0),(0,.5,0,0),(0,.1,0,0),(1,1,1,0))))
+TEXTURED_HANDLERS=('Textured','SimpleTextured')
+ALPHA_ROUTES={'MonoColor':0x63737432,'Textured':0x63737432,'SimpleTextured':0x63737431}
+FOG_SCALAR_ROUTES={0x63737431:'Volume Density',0x63737432:'Volume Density Influence',0x63737433:'Volume Emission'}
+TINT_HANDLERS=('Billboard','DynamicDecal','FlatShade','MonoColor','SimpleTextured','SingleColor',
+               'StatefulParticles','Std','Textured','Trail','WaterDecal')
+ALPHA_TEST_HANDLERS=('Default','DiffuseSpecular','DiffuseSpecularAmbientOcclusion',
+                     'DiffuseSpecularAmbientOcclusionPerVertex','DiffuseSpecularMaskedColor','Lava')
+PREVIEW_FLAGS={'Default':{'DecalMode','UseParameterMap','UseNormalMap','UseEnvironmentMap'},
+               'Billboard':{'UseAlphaMask'},'Textured':{'UseVertexColor'},'SimpleTextured':{'UseVertexColor'}}
+
+
+def flag_previewed(handler,name):
+    return (name in PREVIEW_FLAGS.get(handler,()) or
+            (name=='EnableAlphaTest' and handler in ALPHA_TEST_HANDLERS))
+
+
+def preview_group_outdated(node):
+    return any(name not in node.inputs for name in ('Use Vertex Color','Environment Color','Mask Alpha','Volume Density Map'))
 
 
 def modern(material):
@@ -312,6 +331,7 @@ def import_settings(material, mesh, directory):
     _BUSY.add(material.as_pointer())
     try:
         settings.source_id=mesh.material_id&0xffff
+        material['_drs_material_stuff']=int(mesh.material_stuff)
         settings.material_type=definition['name']
         settings.notice=('This ID has multiple engine handlers; choose the intended handler explicitly.' if len(matches)>1 else '')
         material['_drs_handler']=settings.material_type
@@ -326,7 +346,17 @@ def import_settings(material, mesh, directory):
             row.name=parameter_name(settings.material_type,'texture',source.identifier)
             row.source_name=source.name
             path=Path(directory)/source.name
-            if path.suffix.lower()!='.dds':path=path.with_suffix('.dds')
+            if path.suffix.lower()!='.dds':path=Path(str(path)+'.dds')
+            if source.name and not path.is_file() and Path(directory).name.casefold()=='meshes':
+                for parent in (Path(directory).parent,Path(directory).parent/'textures'):
+                    candidate=parent/path.name
+                    if candidate.is_file():path=candidate;break
+            if source.name:
+                from sr_impex.blender.asset_resolution import import_file
+                path=Path(import_file(directory,source.name if Path(source.name).suffix.lower()=='.dds' else source.name+'.dds',required=False)) if not path.is_file() else path
+            if source.name and not path.is_file():
+                from sr_impex.blender.asset_resolution import import_file
+                path=Path(import_file(directory,source.name if Path(source.name).suffix.lower()=='.dds' else source.name+'.dds',required=False))
             row.source_path=str(path);row.image=load_image(path,row.name)
             row.enabled=bool(source.name);row.bias=source.texture_bias
             row.original_bias=source.texture_bias;row.raw_bias=source.spacer
@@ -455,7 +485,7 @@ def sync_material(material,obj=None):
         obj=next((o for o in bpy.data.objects if o.type=='MESH' and o.active_material==material),None)
     node=group_node(material)
     if not node:return
-    if 'Use Vertex Color' not in node.inputs or 'Environment Color' not in node.inputs:
+    if preview_group_outdated(node):
         # Swap only the shared group, retaining all links and input values on
         # the artist's material, including user-created links.
         from sr_impex.blender.material_preview import surface_group
@@ -472,7 +502,8 @@ def sync_material(material,obj=None):
         for name,target in outgoing:
             if name in node.outputs:links.new(node.outputs[name],target)
     node.label='DRS Material - '+settings.material_type
-    definition=schema(name=settings.material_type)
+    handler=settings.material_type
+    definition=schema(name=handler)
     textures={int(row.identifier,0):row for row in settings.textures}
     nodes=material.node_tree.nodes
     for row in settings.textures:
@@ -484,11 +515,21 @@ def sync_material(material,obj=None):
         tex.label=row.name;tex.image=row.image if row.enabled else None
         if row.image:
             space='Non-Color' if any(term in row.name.lower() for term in
-                ('param','specular','normal','scratch','distortion','mask','blur')) else 'sRGB'
+                ('param','specular','normal','scratch','distortion','mask','blur','density')) else 'sRGB'
             configure_image(row.image,space,packed_alpha=True)
-    routes=preview_texture_routes(settings.material_type)
+        # A density texture belongs to the volume, independent of surface UVs.
+        vector=tex.inputs['Vector']
+        if handler=='VolumetricFog' and identifier==COLOR_ID:
+            coordinates=nodes.get('SR Fog Coordinates')
+            if coordinates is None:
+                coordinates=nodes.new('ShaderNodeTexCoord');coordinates.name='SR Fog Coordinates'
+            if not vector.is_linked:material.node_tree.links.new(coordinates.outputs['Generated'],vector)
+        elif vector.is_linked and vector.links[0].from_node.name=='SR Fog Coordinates':
+            material.node_tree.links.remove(vector.links[0])
+    routes=preview_texture_routes(handler)
     for input_name in ('Color Map','Color Alpha','Parameter Map','Parameter Alpha','Normal Map',
-                       'Refraction Map','Refraction Alpha','Fluid Color','Fluid Alpha','Scratch Alpha','Environment Color'):
+                       'Refraction Map','Refraction Alpha','Fluid Color','Fluid Alpha','Scratch Alpha','Environment Color','Mask Alpha',
+                       'Volume Density Map'):
         identifier=routes.get(input_name)
         tex=next((n for n in nodes if n.get('drs_texture_id')==identifier),None)
         row=textures.get(identifier)
@@ -528,7 +569,8 @@ def sync_material(material,obj=None):
     env_row=textures.get(ENV_ID)
     ensure_environment_sampling(material,env_row.image if env_row and env_row.enabled else None,use_normal)
     names={f['name']:f for f in definition['flags']}
-    put('Alpha Test',float('EnableAlphaTest' in names and bool(flags&(1<<names['EnableAlphaTest']['bit']))))
+    put('Alpha Test',float(flag_previewed(handler,'EnableAlphaTest') and 'EnableAlphaTest' in names
+                           and bool(flags&(1<<names['EnableAlphaTest']['bit']))))
     put('Decal',float(settings.material_type in ('StaticDecal','DynamicDecal','StaticDecalPreview','SelectionDecal') or (is_default and flags&2!=0)))
     put('Alpha Cutoff',settings.alpha_cutoff)
     screen=bool(bpy.context.scene and (bpy.context.scene.get('_drs_screen_refraction') or
@@ -536,9 +578,13 @@ def sync_material(material,obj=None):
     put('Use Refraction',float(not screen and refraction_preview_enabled(settings) and ((is_default and present(REF_ID)) or settings.material_type in ('Water','Fluid','ReflectRefract'))))
     put('Screen Refraction Enabled',float(is_default and refraction_preview_enabled(settings) and present(REF_ID)))
     put('Preview IOR',settings.preview_ior)
-    put('Volume Density',0.);put('Volume Emission',0.)
+    for identifier,socket_name in FOG_SCALAR_ROUTES.items():
+        entry=next((p for p in definition['parameters'].get('scalar',[]) if p['id']==identifier),{})
+        put(socket_name,entry.get('default',0.) if handler=='VolumetricFog' else 0.)
+    put('Volume Color',(.6,.7,.8,1.))
     put('Use Masked Color',float(settings.material_type=='DiffuseSpecularMaskedColor'))
-    put('Use Texture Alpha',float(settings.material_type in ('Textured','SimpleTextured')))
+    put('Use Texture Alpha',float(handler in ALPHA_ROUTES or handler=='Billboard'))
+    put('Use Alpha Mask',float(settings.material_type=='Billboard' and bool(flags&(1<<22))))
     put('Texture Alpha Factor',1.)
     from sr_impex.utilities.vertex_colors import COLOR_ATTRIBUTE
     vertex_color=(obj.data.color_attributes.get(COLOR_ATTRIBUTE) if obj else None)
@@ -555,45 +601,46 @@ def sync_material(material,obj=None):
             material.node_tree.links.new(vertex_node.outputs[output_name],node.inputs[input_name])
     put('Masked Color',(1,1,1,1))
     put('Tint Color',(1,1,1,1))
-    if settings.material_type in ('Water','Fluid','ReflectRefract') and not present(REF_ID):put('Refraction Alpha',1.)
+    put('Refraction Alpha',float(handler in ('Water','Fluid','ReflectRefract') and not present(REF_ID)))
+    put('Color Map',(.8,.8,.8,1.))
+    distortion_scale=0.
     ranges={entry['id']:entry for entry in definition['parameters'].get('scalar',[])}
     for row in settings.scalars:
         if not row.enabled:continue
         identifier=int(row.identifier,0)
         entry=ranges.get(identifier,{})
         if not scalar_in_range(entry,row.value):continue
-        name=SCALAR_NAMES.get(identifier) if is_default else row.name
-        if name:put(name,row.value)
-        if (settings.material_type in ('Textured','SimpleTextured') and row.name=='Alpha'
-                and not flags & (1<<16)):
+        if is_default:
+            name=SCALAR_NAMES.get(identifier)
+            if name:put(name,row.value)
+            if identifier==0x63737436:distortion_scale=row.value
+        elif identifier==ALPHA_ROUTES.get(handler) and not vertex_enabled:
             put('Texture Alpha Factor',row.value)
-        if row.name=='RefractionScale':put('Refraction Scale',row.value)
-        if settings.material_type=='VolumetricFog':
-            if row.name=='ExtinctionCoefficient':put('Volume Density',max(0.,row.value))
-            if row.name=='Emissivity':put('Volume Emission',max(0.,row.value))
+        elif handler=='VolumetricFog' and identifier in FOG_SCALAR_ROUTES:
+            put(FOG_SCALAR_ROUTES[identifier],row.value)
     if is_default:
         put('Use Flow',float(present(FLUID_ID)))
     else:
         put('Use Flow',0.)
         # These families have different shader equations; their scalar labels are
         # retained without pretending their cst slots mean Default parameters.
-    color=next((r for r in settings.colors if r.enabled and r.name=='RefractionColor'),None)
-    if color:
-        rgb=nodes.get('Refraction Color')
-        if rgb:rgb.outputs[0].default_value=(*color.color,1.)
+    color=next((r for r in settings.colors if r.enabled and r.name=='RefractionColor'),None) if is_default else None
+    rgb=nodes.get('Refraction Color')
+    if rgb:rgb.outputs[0].default_value=(*color.color,1.) if color else (1.,1.,1.,1.)
     tint=next((r for r in settings.colors if r.enabled and r.name in ('ColorDiffuse','Color','TintColor')),None)
-    if tint and not (settings.material_type in ('Textured','SimpleTextured') and flags & (1<<16)):
+    if tint and handler in TINT_HANDLERS and not vertex_enabled:
         put('Tint Color',(*tint.color,1.))
-        if not present(COLOR_ID):put('Color Map',(1,1,1,1))
+    if handler in ('MonoColor','SingleColor') or (tint and handler in TINT_HANDLERS and not present(COLOR_ID)):
+        put('Color Map',(1,1,1,1))
     masked=next((r for r in settings.colors if r.enabled and r.name=='MaskedColor'),None)
-    if masked:put('Masked Color',(*masked.color,1.))
+    if masked and handler=='DiffuseSpecularMaskedColor':put('Masked Color',(*masked.color,1.))
     fog=next((r for r in settings.colors if r.enabled and r.name=='FogColor'),None)
-    if fog:put('Volume Color',(*fog.color,1.))
+    if fog and handler=='VolumetricFog':put('Volume Color',(*fog.color,1.))
     for item in node.inputs:item.hide=not item.is_linked
     for item in node.outputs:item.hide=item.name not in ('Surface','Volume')
     for item in nodes:
         internal=(item.get('drs_texture_id') is not None or item.name.startswith(('Separate ','SR Refraction','SR Flow'))
-                  or item.name in ('DRS_Flow_Coordinates','Refraction Color','SR Color0 Attribute'))
+                  or item.name in ('DRS_Flow_Coordinates','Refraction Color','SR Color0 Attribute','SR Fog Coordinates'))
         if internal:
             item.hide=not settings.technical_controls
             if item.type=='TEX_IMAGE':item.show_options=settings.technical_controls
@@ -604,9 +651,12 @@ def sync_material(material,obj=None):
         if image:configure_image(image,'Non-Color')
         put('Separate '+name+' Present',float(image is not None))
     material.use_raytrace_refraction=refraction_preview_enabled(settings)
-    if refraction_preview_enabled(settings) and (present(REF_ID) or settings.material_type in ('Water','Fluid','ReflectRefract')):
+    distortion=bool(is_default and present(DISTORTION_ID) and refraction_preview_enabled(settings))
+    sync_distortion(material,textures[DISTORTION_ID].image if distortion else None,distortion_scale)
+    if refraction_preview_enabled(settings) and (distortion or present(REF_ID) or handler in ('Water','Fluid','ReflectRefract')):
         for scene in bpy.data.scenes:
-            if scene.render.engine.startswith('BLENDER_EEVEE') and any(o.type=='MESH' and o.active_material==material for o in scene.objects):
+            if scene.render.engine.startswith('BLENDER_EEVEE') and any(
+                o.type=='MESH' and any(slot.material==material for slot in o.material_slots) for o in scene.objects):
                 if not scene.eevee.use_raytracing:scene.eevee.use_raytracing=True
     sync_automatic_wind(material)
     material['_drs_preview_routing_version']=ROUTING_VERSION
@@ -700,10 +750,10 @@ def update_flow(scene,material,obj=None):
 @persistent
 def migrate_loaded_materials(_=None):
     """Upgrade older surface graphs after opening a blend or enabling the add-on."""
-    for material in bpy.data.materials:
+    for material in list(bpy.data.materials):
         if not modern(material):continue
         node=group_node(material)
-        if node and ('Use Vertex Color' not in node.inputs or 'Environment Color' not in node.inputs or
+        if node and (preview_group_outdated(node) or
                      material.get('_drs_preview_routing_version')!=ROUTING_VERSION):
             try:sync_material(material)
             except Exception as exc:
@@ -720,6 +770,7 @@ def guard_texture_paint_geometry(scene,*_):
     """
     for obj in scene.objects:
         if obj.type!='MESH':continue
+        guard_distortion_paint(obj,painting=obj.mode=='TEXTURE_PAINT')
         modifier=next((m for m in obj.modifiers if m.type=='NODES' and m.node_group
                        and m.node_group.get('_sr_engine_wind_version')),None)
         if not modifier:continue
@@ -735,6 +786,9 @@ def guard_texture_paint_geometry(scene,*_):
 
 @persistent
 def frame_update(scene,*_):
+    # Attachment history needs transforms only, not hundreds of off-screen
+    # flow/refraction texture updates while stepping the evaluated timeline.
+    if scene.get('_sr_fx_baking_motion'):return
     owners={}
     rendering=bpy.app.is_job_running('RENDER')
     layer=bpy.context.view_layer if bpy.context.scene==scene else scene.view_layers[0]
@@ -763,6 +817,7 @@ def apply_parameter_blocks(obj,mesh):
     """Serialize exactly the artist's type-specific lists, including unknown IDs."""
     material=obj.active_material;settings=material.drs_settings
     mesh.material_id=signed16(handler_id(settings));mesh.material_parameters=-86061050
+    mesh.material_stuff=int(material.get('_drs_material_stuff',-1)) if settings.source_id==(mesh.material_id&0xffff) else -1
     mesh.bool_parameter=signed32(material.get('_drs_flags',getattr(obj.drs_material,'bool_parameter',0)))
     scalars=[r for r in settings.scalars if r.enabled]
     raw=pack('<I',len(scalars))
@@ -908,12 +963,16 @@ def draw_flags(layout,obj):
         layout.label(text=f'Raw mask: 0x{raw:08X}')
     seen=set()
     for flag in definition['flags']:
-        if not technical and flag.get('consumer_status')=='registered_no_consumer_found':continue
         bit=flag['bit']
         if bit in seen:continue
         seen.add(bit);line=layout.row()
-        label=flag['name']+(' (effect unverified)' if flag.get('consumer_status')=='registered_no_consumer_found' else '')
-        line.prop(flags,f'bit_{bit}',text=label)
+        name=flag['name']
+        status=flag.get('consumer_status')
+        if status=='registered_no_consumer_found':suffix=' (engine effect unverified)'
+        elif status=='backend_restricted':suffix=' (engine backend only)'
+        elif not flag_previewed(definition['name'],name):suffix=' (export only)'
+        else:suffix=''
+        line.prop(flags,f'bit_{bit}',text=name+suffix)
     for bit in range(32):
         if technical and bit not in seen and raw&(1<<bit):layout.prop(flags,f'bit_{bit}',text=f'Unregistered bit {bit} (preserved)')
     if not definition['flags']:layout.label(text='No DRS boolean inputs registered for this handler.')
@@ -951,6 +1010,7 @@ class DRS_OT_MaterialSetup(Operator):
             data=json.loads(obj[METADATA_KEY])
             from sr_impex.definitions.mesh_definitions import BattleforgeMesh
             source=BattleforgeMesh(material_id=signed16(data.get('material_id',DEFAULT_ID)),material_parameters=-86061050,
+                                  material_stuff=int(data.get('material_stuff',-1)),
                                   flow=Flow(length=0),level_of_detail=LevelOfDetail(length=0))
             source.bool_parameter=int(obj.drs_material.bool_parameter)
             for key,cls in (('materials',Materials),('refraction',Refraction),('flow',Flow),
@@ -1043,7 +1103,7 @@ class DRS_OT_MaterialAutoFlags(Operator):
 
 class DRS_OT_EnableVertexColors(Operator):
     bl_idname='drs.enable_vertex_colors';bl_label='Create SR Vertex Colors'
-    bl_description='Create editable point colors and enable the compatible static color stream'
+    bl_description='Create editable point colors for Textured or SimpleTextured, including skinned models'
     bl_options={'REGISTER','UNDO'}
     remove:BoolProperty(default=False,options={'HIDDEN'})
     def execute(self,context):
@@ -1052,20 +1112,16 @@ class DRS_OT_EnableVertexColors(Operator):
             self.report({'ERROR'},'Select a mesh with a DRS material in Object Mode');return {'CANCELLED'}
         if obj.active_material.drs_settings.material_type not in ('Textured','SimpleTextured'):
             self.report({'ERROR'},'Choose Textured or SimpleTextured first');return {'CANCELLED'}
-        if obj.find_armature():
-            self.report({'ERROR'},'Skinned color-stream export is not verified');return {'CANCELLED'}
         from sr_impex.utilities.vertex_colors import COLOR_ATTRIBUTE,COLOR_STREAM_KEY
         if self.remove:
             attr=obj.data.color_attributes.get(COLOR_ATTRIBUTE)
             if attr:obj.data.color_attributes.remove(attr)
-            for key in (COLOR_STREAM_KEY,'_sr_color_stream_count'):
+            for key in (COLOR_STREAM_KEY,'_sr_color_stream_count','_sr_color_stream_revisions'):
                 if key in obj.data:del obj.data[key]
             obj.drs_material.bit_16=False
             sync_material(obj.active_material,obj)
             self.report({'INFO'},'SR Color0 removed; export will use the normal mesh layout')
             return {'FINISHED'}
-        if obj.data.get(COLOR_STREAM_KEY) and obj.data.get('_sr_color_stream_count',1)!=1:
-            self.report({'ERROR'},'Multi-stream vertex color export is not verified');return {'CANCELLED'}
         attr=obj.data.color_attributes.get(COLOR_ATTRIBUTE)
         if attr and attr.domain!='POINT':
             self.report({'ERROR'},'SR Color0 must use the Point domain');return {'CANCELLED'}
@@ -1074,7 +1130,8 @@ class DRS_OT_EnableVertexColors(Operator):
             for value in attr.data:value.color=(1,1,1,1)
         obj.data.color_attributes.active_color=attr
         obj.data[COLOR_STREAM_KEY]=True
-        obj.data['_sr_color_stream_count']=1
+        if '_sr_color_stream_revisions' not in obj.data:obj.data['_sr_color_stream_revisions']=[0x28001]
+        obj.data['_sr_color_stream_count']=len(obj.data['_sr_color_stream_revisions'])
         obj.drs_material.bit_16=True
         sync_material(obj.active_material,obj)
         self.report({'INFO'},'SR Color0 created; use Vertex Paint and validate the exported model in the editor')
@@ -1136,9 +1193,14 @@ def scalar_override_reason(material, row, obj=None):
     if handler_id(s)==DEFAULT_ID:
         textures={int(r.identifier,0) for r in s.textures if r.enabled and r.image is not None}
         if int(row.identifier,0)==0x63737435 and REF_ID not in textures:return 'Requires a refraction map'
+        if int(row.identifier,0)==0x63737436 and DISTORTION_ID not in textures:return 'Requires a distortion map'
         if int(row.identifier,0)==0x73637468 and 0x63737431 not in textures:return 'Requires a scratch map'
-    if s.material_type in ('Textured','SimpleTextured') and row.name=='Alpha' and flags & (1<<16):
-        return 'Supplied by vertex colors'
+    if s.material_type=='VolumetricFog' and int(row.identifier,0)==0x63737432:
+        if not any(int(r.identifier,0)==COLOR_ID and r.enabled and r.image for r in s.textures):
+            return 'Requires a density map'
+    if (s.material_type in TEXTURED_HANDLERS and row.name=='Alpha' and flags & (1<<16) and obj):
+        from sr_impex.utilities.vertex_colors import COLOR_ATTRIBUTE
+        if COLOR_ATTRIBUTE in obj.data.color_attributes:return 'Supplied by vertex colors'
     return ''
 
 
@@ -1161,7 +1223,13 @@ def draw_parameter_sections(layout,settings,collections):
         if box is None:continue
         for index,row in visible:
             line=box.row();line.prop(row,'enabled',text='')
-            value=line.row();value.enabled=row.enabled;value.prop(row,field,text=row.name)
+            live=field=='color' and (
+                (s.material_type in TINT_HANDLERS and row.name in ('ColorDiffuse','Color','TintColor')) or
+                (s.material_type=='Default' and row.name=='RefractionColor') or
+                (s.material_type=='DiffuseSpecularMaskedColor' and row.name=='MaskedColor') or
+                (s.material_type=='VolumetricFog' and row.name=='FogColor'))
+            label=row.name+('' if live else ' (export only)')
+            value=line.row();value.enabled=row.enabled;value.prop(row,field,text=label)
             category={'color':'colors','vector':'vectors','integer':'integers','text':'strings'}[field]
             if s.technical_controls:
                 op=line.operator('drs.parameter_record',text='',icon='X');op.category=category;op.index=index;op.remove=True
@@ -1205,6 +1273,7 @@ def draw_settings(layout,context):
                 setup.prop(s,'roughness_image');setup.prop(s,'metalness_image')
                 setup.prop(s,'mask_image',text='Blue flow mask / reflectivity');setup.prop(s,'emission_image')
         previewed_ids=set(preview_texture_routes(s.material_type).values())
+        if handler_id(s)==DEFAULT_ID:previewed_ids.add(DISTORTION_ID)
         for index,row in enumerate(s.textures):
             if not s.technical_controls:
                 if int(row.identifier,0) not in {p['id'] for p in definition['parameters'].get('texture',[])}:continue
@@ -1228,8 +1297,13 @@ def draw_settings(layout,context):
         for index,row in enumerate(s.scalars):
             if not s.technical_controls and int(row.identifier,0) not in registered:continue
             identifier=int(row.identifier,0)
-            export_only=handler_id(s)==DEFAULT_ID and identifier in (0x63737436,0x73636477)
-            if export_only and not s.technical_controls:continue
+            is_default=handler_id(s)==DEFAULT_ID
+            if is_default:
+                export_only=identifier not in SCALAR_NAMES or identifier==0x73636477
+                if export_only and not s.technical_controls:continue
+            else:
+                export_only=(identifier!=ALPHA_ROUTES.get(s.material_type) and
+                             not (s.material_type=='VolumetricFog' and identifier in FOG_SCALAR_ROUTES))
             overridden=scalar_override_reason(material,row,obj)
             if overridden and not s.technical_controls:continue
             line=box.row()
@@ -1237,12 +1311,14 @@ def draw_settings(layout,context):
             value=line.row()
             value.enabled=row.enabled and not overridden
             label=row.name+(' (export only)' if export_only else '')
-            if handler_id(s)==DEFAULT_ID and identifier==0x63737437:label+=' (approx.)'
+            if is_default and identifier in (0x63737436,0x63737437):label+=' (approx.)'
             entry=registered.get(identifier,{})
             value.prop(row,scalar_value_property(entry),text=label)
             if s.technical_controls:
                 op=line.operator('drs.parameter_record',text='',icon='X');op.category='scalars';op.index=index;op.remove=True
                 if overridden:box.label(text=overridden,icon='INFO')
+                if is_default and identifier==0x73636477:
+                    box.label(text='Controls engine depth writes during a fade.',icon='INFO')
                 if not scalar_in_range(entry,row.value):
                     box.label(text=f'Stored source value: {row.value:g} (preserved)')
     draw_parameter_sections(layout,s,((s.integers,'integer','Integer Parameters (LevelOfDetail)'),
@@ -1320,6 +1396,7 @@ def unregister():
         bpy.app.handlers.depsgraph_update_pre.remove(guard_texture_paint_geometry)
     # Do not leave the viewport preview paused when disabling the add-on.
     for obj in bpy.data.objects:
+        guard_distortion_paint(obj,painting=False)
         if PAINT_WIND_STATE in obj:
             modifier=next((m for m in obj.modifiers if m.type=='NODES' and m.node_group
                            and m.node_group.get('_sr_engine_wind_version')),None)

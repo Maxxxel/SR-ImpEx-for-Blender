@@ -33,6 +33,14 @@ def get_conversion_matrix(invert: bool = False) -> Matrix:
     return transform.inverted() if invert else transform
 
 
+def find_game_orientation(collection):
+    """Find this model's game basis, including Blender's .001 name suffixes."""
+    if collection is None:
+        return None
+    return next((obj for obj in collection.all_objects
+                 if obj.type == 'EMPTY' and obj.name.split('.', 1)[0] == 'GameOrientation'), None)
+
+
 def create_empty(
     source_collection: bpy.types.Collection, apply_transform: bool = True
 ) -> bpy.types.Object:

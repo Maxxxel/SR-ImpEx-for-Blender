@@ -1,7 +1,11 @@
+from sr_impex.blender.asset_resolution import import_file
 import os
+from contextvars import ContextVar
+from io import BytesIO
 import json
 import zlib
 from os.path import dirname, realpath
+from pathlib import Path
 from math import radians
 import time
 import uuid
@@ -23,10 +27,11 @@ import bmesh
 import numpy as np
 
 from sr_impex.core.message_logger import MessageLogger
+from sr_impex.utilities.animation_ids import animation_file_crc, preserve_animation_crc
 from sr_impex.utilities.bone_ids import generate_bone_id, resolve_bone_ids
 from sr_impex.utilities.skeleton_metadata import (
     SOURCE_NAME, SOURCE_KEY, SOURCE_INDEX, DISPLAY_NAME, EXTRA_WORDS, SUPER_PARENT, RESOURCE_META,
-    INV_REF_XYZ, IMPORTED_REST, SOURCE_CHILDREN,
+    INV_REF_XYZ, IMPORTED_REST, SOURCE_CHILDREN, SKELETON_VERSION,
     display_bone_name, export_bone_identities, super_parent_matrix,
 )
 from sr_impex.utilities.drs_material_metadata import METADATA_KEY, capture_metadata, missing_texture_ids, restore_metadata
@@ -87,6 +92,7 @@ texture_cache_par = {}
 texture_cache_flu = {}
 texture_cache_ref = {}
 texture_cache_env = {}
+_preview_textures = ContextVar('preview_textures', default=None)
 
 ENV_TEXTURE_IDENTIFIER = 1701738100
 ENV_TEXTURE_SUFFIX = "_env"
@@ -107,6 +113,10 @@ def persist_locator_blob_on_collection(
     if not hasattr(drs_file, "cdrw_locator_list") or drs_file.cdrw_locator_list is None:
         return None
     blob = _cdrw_to_blob(drs_file.cdrw_locator_list)
+    if getattr(drs_file,'csk_skeleton',None):
+        names={b.identifier:b.name for b in init_bones(drs_file.csk_skeleton)}
+        for record in blob['locators']:
+            if record['bone_id']>=0:record['bone_name']=names.get(record['bone_id'],'')
     source_collection[BLOB_KEY] = json.dumps(
         blob, separators=(",", ":"), ensure_ascii=False
     )
@@ -136,13 +146,14 @@ def _cdrw_to_blob(cdrw_list: "CDrwLocatorList") -> dict:
         file_name: str,
         rot9: list[float],
         pos3: list[float],
+        record_index: int,
     ) -> str:
         # stable (session-independent) hex UID derived from content at import-time
-        key = f"{class_id}|{bone_id}|{file_name}|{','.join(f'{x:.6f}' for x in rot9)}|{','.join(f'{x:.6f}' for x in pos3)}"
+        key = f"{record_index}|{class_id}|{bone_id}|{file_name}|{','.join(f'{x:.6f}' for x in rot9)}|{','.join(f'{x:.6f}' for x in pos3)}"
         return hashlib.sha1(key.encode("utf-8")).hexdigest()
 
     locs = []
-    for loc in cdrw_list.slocators or []:
+    for record_index, loc in enumerate(cdrw_list.slocators or []):
         rot9 = list(loc.cmat_coordinate_system.matrix.matrix)  # 9 floats
         pos3 = [
             loc.cmat_coordinate_system.position.x,
@@ -151,7 +162,7 @@ def _cdrw_to_blob(cdrw_list: "CDrwLocatorList") -> dict:
         ]
         entry = {
             "uid": _stable_uid(
-                int(loc.class_id), int(loc.bone_id), loc.file_name or "", rot9, pos3
+                int(loc.class_id), int(loc.bone_id), loc.file_name or "", rot9, pos3, record_index
             ),
             "class_id": int(loc.class_id),
             "file": loc.file_name or "",
@@ -163,6 +174,7 @@ def _cdrw_to_blob(cdrw_list: "CDrwLocatorList") -> dict:
             ),
             "rot3x3": rot9,
             "pos": pos3,
+            "legacy_file_name": loc.legacy_file_name,
         }
         locs.append(entry)
 
@@ -192,6 +204,7 @@ def animset_to_blob(anim: "AnimationSet") -> dict:
         "align_to_terrain": int(getattr(anim, "allign_to_terrain", 0) or 0),
         "mode_keys": [],
         "marker_sets": [],
+        "ik_transform_words": list(getattr(anim, "uk_ints", [])),
     }
 
     # ModeAnimationKeys -> Mode Keys (UI)
@@ -204,6 +217,7 @@ def animset_to_blob(anim: "AnimationSet") -> dict:
                     "start": float(getattr(var, "start", 0.0) or 0.0),
                     "end": float(getattr(var, "end", 1.0) or 1.0),
                     "allows_ik": int(getattr(var, "allows_ik", 0) or 0),
+                    "force_no_blend": int(getattr(var, "force_no_blend", 0)),
                     "original_file_name": (getattr(var, "file", "") or ""),
                     "file": (getattr(var, "file", "") or ""),
                 }
@@ -217,40 +231,21 @@ def animset_to_blob(anim: "AnimationSet") -> dict:
             }
         )
 
-    # AnimationMarkerSets -> Marker Sets (UI). Always 1 marker per set.
+    # Keep the complete marker array, including classes other than 0/1.
     for ms in getattr(anim, "animation_marker_sets", []) or []:
-        am_id = getattr(ms, "animation_marker_id", 0)
-        try:
-            am_id_str = str(int(am_id))
-        # pylint: disable=broad-exception-caught
-        except Exception:
-            am_id_str = str(am_id) if am_id else str(uuid.uuid4())
-
-        if getattr(ms, "animation_markers", None):
-            m = ms.animation_markers[0]
-            marker = {
-                "is_spawn_animation": int(getattr(m, "is_spawn_animation", 0) or 0),
-                "time": float(getattr(m, "time", 0.0) or 0.0),
-                "direction": _v3_to_list(getattr(m, "direction", None)),
-                "position": _v3_to_list(getattr(m, "position", None)),
-            }
-        else:
-            marker = {
-                "is_spawn_animation": 0,
-                "time": 0.0,
-                "direction": [0.0, 0.0, 0.0],
-                "position": [0.0, 0.0, 0.0],
-            }
-
-        blob["marker_sets"].append(
-            {
-                "anim_id": int(getattr(ms, "anim_id", 0) or 0),
-                "original_file_name": (getattr(ms, "name", "") or ""),
-                "file": (getattr(ms, "name", "") or ""),
-                "animation_marker_id": am_id_str,
-                "markers": [marker],
-            }
-        )
+        filename = getattr(ms, "name", "") or ""
+        blob["marker_sets"].append({
+            "anim_id": int(ms.anim_id),
+            "original_file_name": filename,
+            "file": filename,
+            "animation_marker_id": str(preserve_animation_crc(ms.animation_marker_id, filename)),
+            "markers": [{
+                "is_spawn_animation": int(m.is_spawn_animation),
+                "time": float(m.time),
+                "direction": _v3_to_list(m.direction),
+                "position": _v3_to_list(m.position),
+            } for m in ms.animation_markers],
+        })
 
     return blob
 
@@ -266,128 +261,67 @@ def _timing_direction_to_list(tdir) -> list[float]:
 
 
 def animtimings_to_blob(anim_timings) -> list[dict]:
-    """
-    Convert drs_definitions.AnimationTimings into a compact, deduped blob list.
-
-    Schema we emit:
-    [
-      {
-        "animation_type": int,
-        "animation_tag_id": int,
-        "is_enter_mode": int,
-        "variants": [
-           {
-             "variant_index": int,
-             "weight": int,
-             "cast_ms": int,
-             "resolve_ms": int,
-             "direction": [x,y,z],
-             "animation_marker_id": int
-           },
-           ...
-        ]
-      },
-      ...
-    ]
-    """
+    """Preserve every ordered event; flat fields mirror event 0 for old UIs."""
     out = []
     if not anim_timings:
         return out
-
-    for at in getattr(anim_timings, "animation_timings", []) or []:
+    for at in anim_timings.animation_timings:
         entry = {
-            "animation_type": int(getattr(at, "animation_type", 0) or 0),
-            "animation_tag_id": int(getattr(at, "animation_tag_id", 0) or 0),
-            "is_enter_mode": int(getattr(at, "is_enter_mode_animation", 0) or 0),
+            "animation_type": int(at.animation_type),
+            "animation_tag_id": int(at.animation_tag_id),
+            "is_enter_mode": int(at.is_enter_mode_animation),
             "variants": [],
         }
-
-        for var in getattr(at, "timing_variants", []) or []:
-            v_idx = int(getattr(var, "variant_index", 0) or 0)
-            w = int(getattr(var, "weight", 100) or 100)
-
-            # Deduplicate timings inside the variant (files often repeat n×n)
-            seen = set()
-            picked = None
-            for t in getattr(var, "timings", []) or []:
-                sig = (
-                    int(getattr(t, "cast_ms", 0) or 0),
-                    int(getattr(t, "resolve_ms", 0) or 0),
-                    int(getattr(t, "animation_marker_id", 0) or 0),
-                    tuple(_timing_direction_to_list(getattr(t, "direction", None))),
-                )
-                if sig in seen:
-                    continue
-                seen.add(sig)
-                picked = t
-                break
-
-            if picked is None:
-                # No timing data; still emit a stub so the UI can create it later
-                entry["variants"].append(
-                    {
-                        "variant_index": v_idx,
-                        "weight": w,
-                        "cast_ms": 0,
-                        "resolve_ms": 0,
-                        "direction": [0.0, 0.0, 0.0],
-                        "animation_marker_id": 0,
-                    }
-                )
-            else:
-                entry["variants"].append(
-                    {
-                        "variant_index": v_idx,
-                        "weight": w,
-                        "cast_ms": int(getattr(picked, "cast_ms", 0) or 0),
-                        "resolve_ms": int(getattr(picked, "resolve_ms", 0) or 0),
-                        "direction": _timing_direction_to_list(
-                            getattr(picked, "direction", None)
-                        ),
-                        "animation_marker_id": int(
-                            getattr(picked, "animation_marker_id", 0) or 0
-                        ),
-                    }
-                )
-
+        for var in at.timing_variants:
+            events = [{
+                "cast_ms": int(t.cast_ms),
+                "resolve_ms": int(t.resolve_ms),
+                "direction": _timing_direction_to_list(t.direction),
+                "animation_marker_id": int(t.animation_marker_id),
+            } for t in var.timings]
+            first = events[0] if events else {
+                "cast_ms": 0, "resolve_ms": 0,
+                "direction": [0.0, 0.0, 0.0], "animation_marker_id": 0,
+            }
+            entry["variants"].append({
+                "variant_index": int(var.variant_index), "weight": int(var.weight),
+                **first, "timings": events,
+            })
         out.append(entry)
-
     return out
 
 
 def blob_to_animationtimings(blob) -> "AnimationTimings":
     at_root = AnimationTimings()
     at_root.version = 4
+    if 'timing_attribute_words' in blob:
+        at_root.struct_v3.unknown = [int(word) for word in blob['timing_attribute_words']]
+        at_root.struct_v3.length = len(at_root.struct_v3.unknown) // 2
     at_root.animation_timings = []
     for group in blob.get("timings") or []:
         at = AnimationTiming()
-        at.animation_type = int(group.get("animation_type", 0) or 0)
-        at.animation_tag_id = int(group.get("animation_tag_id", 0) or 0)
-        at.is_enter_mode_animation = int(group.get("is_enter_mode", 0) or 0)
+        at.animation_type = int(group.get("animation_type", 0))
+        at.animation_tag_id = int(group.get("animation_tag_id", 0))
+        at.is_enter_mode_animation = int(group.get("is_enter_mode", 0))
         at.timing_variants = []
         for v in group.get("variants") or []:
             tv = TimingVariant()
-            tv.weight = int(v.get("weight", 100) or 100)
-            tv.variant_index = int(v.get("variant_index", 0) or 0)
-            # single unique Timing
-            t = Timing()
-            t.cast_ms = int(v.get("cast_ms", 0) or 0)
-            t.resolve_ms = int(v.get("resolve_ms", 0) or 0)
-            t.animation_marker_id = int(v.get("animation_marker_id", 0) or 0)
-            dx, dy, dz = v.get("direction") or [0.0, 0.0, 0.0]
-            t.direction.x, t.direction.y, t.direction.z = (
-                float(dx),
-                float(dy),
-                float(dz),
-            )
-            tv.timings = [t]
-            tv.timing_count = 1
+            tv.weight = int(v.get("weight", 100))
+            tv.variant_index = int(v.get("variant_index", 0))
+            events = v["timings"] if "timings" in v else [v]
+            tv.timings = []
+            for event in events:
+                t = Timing()
+                t.cast_ms = int(event.get("cast_ms", 0))
+                t.resolve_ms = int(event.get("resolve_ms", 0))
+                t.animation_marker_id = int(event.get("animation_marker_id", 0))
+                t.direction = Vector(event.get("direction") or [0.0, 0.0, 0.0])
+                tv.timings.append(t)
+            tv.timing_count = len(tv.timings)
             at.timing_variants.append(tv)
         at.variant_count = len(at.timing_variants)
         at_root.animation_timings.append(at)
-
     at_root.animation_timing_count = len(at_root.animation_timings)
-    # keep your StructV3 as-is; no change needed
     return at_root
 
 
@@ -407,6 +341,7 @@ def persist_animset_blob_on_collection(
     try:
         if hasattr(drs_file, "animation_timings") and drs_file.animation_timings:
             blob["timings"] = animtimings_to_blob(drs_file.animation_timings)
+            blob['timing_attribute_words'] = list(drs_file.animation_timings.struct_v3.unknown)
         else:
             blob["timings"] = []
     except Exception:
@@ -600,7 +535,9 @@ def load_static_bms_module(
     # if filename has .module extension replace it with bms
     if file_name.endswith(".module"):
         file_name = file_name.replace(".module", ".bms")
-    bms_file: BMS = BMS().read(os.path.join(dir_name, file_name))
+    bms_path=import_file(dir_name,file_name)
+    dir_name=os.path.dirname(bms_path)
+    bms_file: BMS = BMS().read(bms_path)
 
     if bms_file.state_based_mesh_set is None:
         logger.log(
@@ -626,12 +563,15 @@ def load_static_bms_module(
     for mesh_state in bms_file.state_based_mesh_set.mesh_states:
         if mesh_state.state_id != 0 or mesh_state.version != 1 or not mesh_state.resource_file:
             continue
-        drs_file = DRS().read(os.path.join(dir_name, mesh_state.drs_file))
+        drs_file = DRS().read(import_file(dir_name, mesh_state.drs_file))
         mesh_object, _ = create_mesh_object(
             drs_file, 0, dir_name, f"State_{mesh_state.state_num}", None
         )
         setup_material_parameters(mesh_object, drs_file, 0)
         mesh_state_collection.objects.link(mesh_object)
+        from sr_impex.utilities.asset_package import tag_mesh
+        tag_mesh(mesh_object,import_file(dir_name,mesh_state.drs_file),mesh_object.name,0)
+        mesh_object['_sr_module_preview']=True
         return mesh_object
 
 
@@ -644,7 +584,9 @@ def load_animated_bms_module(
     # if filename has .module extension replace it with bms
     if file_name.endswith(".module"):
         file_name = file_name.replace(".module", ".bms")
-    bms_file: BMS = BMS().read(os.path.join(dir_name, file_name))
+    bms_path=import_file(dir_name,file_name)
+    dir_name=os.path.dirname(bms_path)
+    bms_file: BMS = BMS().read(bms_path)
 
     if bms_file.state_based_mesh_set is None:
         logger.log(
@@ -668,15 +610,19 @@ def load_animated_bms_module(
     for mesh_state in bms_file.state_based_mesh_set.mesh_states:
         if mesh_state.state_id != 0 or mesh_state.version != 1 or not mesh_state.resource_file:
             continue
-        drs_file = DRS().read(os.path.join(dir_name, mesh_state.drs_file))
+        drs_file = DRS().read(import_file(dir_name, mesh_state.drs_file))
         armature_object, bone_list = setup_armature(
             mesh_state_collection, drs_file, "Locator_Wheel_"
         )
+        if armature_object:armature_object['_sr_external_preview_rig']=True
         mesh_object, _ = create_mesh_object(
             drs_file, 0, dir_name, f"State_{mesh_state.state_num}", armature_object
         )
         setup_material_parameters(mesh_object, drs_file, 0)
         mesh_state_collection.objects.link(mesh_object)
+        from sr_impex.utilities.asset_package import tag_mesh
+        tag_mesh(mesh_object,import_file(dir_name,mesh_state.drs_file),mesh_object.name,0)
+        mesh_object['_sr_module_preview']=True
 
         # We need to parent the Mesh_object under the ArmatureObject
         if armature_object is not None:
@@ -687,7 +633,7 @@ def load_animated_bms_module(
             with ensure_mode("POSE"):
                 for animation_key in drs_file.animation_set.mode_animation_keys:
                     for variant in animation_key.animation_set_variants:
-                        ska_file: SKA = SKA().read(os.path.join(dir_name, variant.file))
+                        ska_file: SKA = SKA().read(import_file(dir_name, variant.file))
                         # Create the Animation
                         import_ska_animation(
                             ska_file,
@@ -709,7 +655,7 @@ def load_turret_animation(
     bone_list: List[DRSBone],
     smooth_animation,
 ):
-    ska_file: SKA = SKA().read(os.path.join(dir_name, file_name))
+    ska_file: SKA = SKA().read(import_file(dir_name, file_name))
     # Create the Animation
     import_ska_animation(
         ska_file,
@@ -1226,20 +1172,9 @@ def compute_texture_key(image):
     # Force Blender to update image data if necessary
     image.update()
 
-    try:
-        # Copy the pixel data safely
-        pixels = image.pixels[:]
-    except Exception as e:
-        raise RuntimeError(f"Failed to access image pixels: {e}") from e
-
-    # Pack the floats into bytes safely
-    try:
-        pixel_bytes = pack(f"{len(pixels)}f", *pixels)
-    except Exception as e:
-        raise RuntimeError(f"Failed to pack pixel data: {e}") from e
-
-    image_hash = hashlib.md5(pixel_bytes).hexdigest()
-    return f"{image_hash}"
+    pixels = np.empty(len(image.pixels), dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    return hashlib.md5(pixels).hexdigest()
 
 
 def get_cache_for_type(file_ending: str) -> dict:
@@ -1277,8 +1212,9 @@ def get_converted_texture(
 ):
     # Select the appropriate cache based on the file ending.
     cache = get_cache_for_type(file_ending)
-    key = (compute_texture_key(img), dxt_format, tuple(extra_args or ()),
-           str(mip_maps), os.path.abspath(folder_path), img.colorspace_settings.name)
+    content_key = (compute_texture_key(img), tuple(img.size), img.colorspace_settings.name,
+                   file_ending, dxt_format, tuple(extra_args or ()), str(mip_maps))
+    key = (content_key, os.path.abspath(folder_path))
 
     # print(f"Generating Key for {model_name} {file_ending}: {key}")
     if key in cache:
@@ -1295,16 +1231,24 @@ def get_converted_texture(
 
     # Call your conversion function (make sure convert_image_to_dds is defined and available)
     try:
-        ret_code, _, stderr = convert_image_to_dds(
-            img, texture_name, folder_path, dxt_format, extra_args, file_ending, mip_maps
-        )
-        if ret_code != 0:
-            logger.log(
-                f"Conversion failed for {model_name}'s {file_ending} map: {stderr}",
-                "Error",
-                "ERROR",
+        preview = _preview_textures.get()
+        dds_file = Path(folder_path) / (texture_name + '.dds')
+        cached = (preview[1].get(content_key) or preview[0].get(content_key)) if preview is not None else None
+        if cached is not None:
+            dds_file.write_bytes(cached)
+        else:
+            ret_code, _, stderr = convert_image_to_dds(
+                img, texture_name, folder_path, dxt_format, extra_args, file_ending, mip_maps
             )
-            return None
+            if ret_code != 0:
+                logger.log(
+                    f"Conversion failed for {model_name}'s {file_ending} map: {stderr}",
+                    "Error",
+                    "ERROR",
+                )
+                return None
+        if preview is not None:
+            preview[1][content_key] = cached if cached is not None else dds_file.read_bytes()
     except Exception as e:
         logger.log(
             f"Exception during conversion for {model_name}'s {file_ending} map: {e}",
@@ -1361,8 +1305,7 @@ def _resolve_env_texture_path(dir_name: str, texture_name: str) -> str:
         if os.path.exists(candidate):
             return candidate
 
-    # Return the most likely path so caller can log a useful warning.
-    return os.path.join(dir_name, names_to_try[-1])
+    return import_file(dir_name,names_to_try[-1],required=False)
 
 
 def _get_or_create_environment_material(image: Optional[bpy.types.Image] = None) -> bpy.types.Material:
@@ -1690,77 +1633,11 @@ def clean_vector(vec, tol=1e-6):
 
 
 def collect_ik_atlases_from_blender(
-    armature_object: bpy.types.Object,
-    bone_map: Dict[str, Dict[str, Optional[int]]],
-    *,
-    constraint_name: str = "_LimitRotation",
-    default_purpose_flags: int = 3,
-) -> list[IKAtlas]:
-    """
-    Scan pose bones for LIMIT_ROTATION constraints that represent DRS IK limits
-    and build IKAtlas entries using `bone_map` to resolve BoneID.
-
-    - We first try exact `constraint_name`.
-    - If not found, we accept constraints with custom prop `drs_ik=True`.
-    - Angles are read in radians (Blender internal) which matches DRS storage.
-    """
-    if armature_object is None or armature_object.type != "ARMATURE":
-        return []
-
-    def _pick_constraint(pb: bpy.types.PoseBone):
-        for c in pb.constraints:
-            if c.type == "LIMIT_ROTATION" and constraint_name in c.name:
-                return c
-        return None
-
-    atlases: list[IKAtlas] = []
-
-    for pose_bone in armature_object.pose.bones:
-        limit = _pick_constraint(pose_bone)
-        if not limit:
-            continue
-
-        # Resolve BoneID via bone_map (same pattern used elsewhere)
-        info = bone_map.get(pose_bone.name, None)
-        if not info or "id" not in info or info["id"] is None:
-            logger.log(
-                f"IK export: Bone '{pose_bone.name}' not found in bone_map.", "Warning", "WARNING"
-            )
-            continue
-        bone_id = int(info["id"])
-
-        def _mk_constraint(use_limit: bool, min_ang: float, max_ang: float) -> Constraint:
-            c = Constraint()  # defaults: full ±2π, ratio 0
-            if not use_limit:
-                return c
-            c.left_angle = float(min_ang)
-            c.right_angle = float(max_ang)
-            c.left_damp_start = c.left_angle
-            c.right_damp_start = c.right_angle
-            c.damp_ratio = 0.0
-            return c
-
-        c_x = _mk_constraint(getattr(limit, "use_limit_x", False),
-                             getattr(limit, "min_x", -6.283185),
-                             getattr(limit, "max_x",  6.283185))
-        c_y = _mk_constraint(getattr(limit, "use_limit_y", False),
-                             getattr(limit, "min_y", -6.283185),
-                             getattr(limit, "max_y",  6.283185))
-        c_z = _mk_constraint(getattr(limit, "use_limit_z", False),
-                             getattr(limit, "min_z", -6.283185),
-                             getattr(limit, "max_z",  6.283185))
-
-        atlas = IKAtlas()
-        atlas.identifier = bone_id
-        atlas.version = 2
-        atlas.axis = 2
-        atlas.chain_order = 0
-        atlas.constraints = [c_x, c_y, c_z]
-        atlas.purpose_flags = int(default_purpose_flags)
-
-        atlases.append(atlas)
-
-    return atlases
+    armature_object, bone_map, *, constraint_name="_LimitRotation", default_purpose_flags=3,
+):
+    """Preserve imported purpose/chain/damping metadata and artist angle edits."""
+    from sr_impex.blender.editors.ik_atlas_editor import collect
+    return collect(armature_object, bone_map, default_purpose_flags)
 
 
 # --- Action export helpers (build/output SKA names) -----------------
@@ -1779,22 +1656,39 @@ def _lookup_export_ska_filename(name: str | None, ska_name_map: dict[str, str]) 
 def _apply_ska_name_map_to_animation_set(
     animation_set: AnimationSet | None,
     ska_name_map: dict[str, str],
-) -> None:
+) -> dict[int, int]:
+    crc_map = {}
     if not animation_set or not ska_name_map:
-        return
+        return crc_map
 
     for mk in getattr(animation_set, "mode_animation_keys", []) or []:
         for var in getattr(mk, "animation_set_variants", []) or []:
             new_name = _lookup_export_ska_filename(getattr(var, "file", ""), ska_name_map)
             if new_name and new_name != getattr(var, "file", ""):
+                old_crc, new_crc = animation_file_crc(var.file), animation_file_crc(new_name)
+                if old_crc != new_crc:crc_map[old_crc] = new_crc
                 var.file = new_name
                 var.length = len(var.file)
 
     for ms in getattr(animation_set, "animation_marker_sets", []) or []:
         new_name = _lookup_export_ska_filename(getattr(ms, "name", ""), ska_name_map)
         if new_name and new_name != getattr(ms, "name", ""):
+            old_crc, new_crc = animation_file_crc(ms.name), animation_file_crc(new_name)
+            if old_crc != new_crc:
+                crc_map[int(ms.animation_marker_id)] = new_crc
+                crc_map[old_crc] = new_crc
+                ms.animation_marker_id = new_crc
             ms.name = new_name
             ms.length = len(ms.name)
+    return crc_map
+
+
+def _remap_timing_animation_crcs(animation_timings, crc_map):
+    if animation_timings is not None:
+        for group in animation_timings.animation_timings:
+            for variant in group.timing_variants:
+                for event in variant.timings:
+                    event.animation_marker_id = crc_map.get(event.animation_marker_id, event.animation_marker_id)
 
 
 def _apply_ska_name_map_to_effect_set(
@@ -2087,6 +1981,7 @@ def import_csk_skeleton(
     if len(values) == 4:
         values = tuple(value for row in values for value in row)
     armature_data[SUPER_PARENT] = list(values)
+    armature_data[SKELETON_VERSION] = drs_file.csk_skeleton.version
     # Directly set armature data to edit mode
     bpy.context.view_layer.objects.active = armature_object
 
@@ -2179,6 +2074,7 @@ def create_static_mesh(mesh_file: CDspMeshFile, mesh_index: int) -> bpy.types.Me
         from sr_impex.utilities.vertex_colors import import_color_stream
         import_color_stream(mesh_data,battleforge_mesh_data.mesh_data[0].vertices)
         mesh_data['_sr_color_stream_count']=battleforge_mesh_data.mesh_count
+        mesh_data['_sr_color_stream_revisions']=[s.revision for s in battleforge_mesh_data.mesh_data]
     mesh_data.polygons.foreach_set("use_smooth", [True] * len(mesh_data.polygons))
     if bpy.app.version[:2] in [
         (3, 3),
@@ -2298,7 +2194,10 @@ def setup_material_parameters(mesh_object: bpy.types.Object, drs_file: DRS, mesh
         bf_mesh = drs_file.cdsp_mesh_file.meshes[mesh_index]
         # bool_parameter
         if hasattr(mesh_object, "drs_material") and mesh_object.drs_material:
-            mesh_object.drs_material.bool_parameter = int(bf_mesh.bool_parameter)
+            # FADED001..004 force AlphaTest while reading, independent of bit 0.
+            # Our modern FADED006 export must store that effective state.
+            legacy_alpha=bf_mesh.material_parameters in (-86061055,-86061054,-86061053,-86061052)
+            mesh_object.drs_material.bool_parameter = int(bf_mesh.bool_parameter)|(1 if legacy_alpha else 0)
             mesh_object["_drs_imported_bool_parameter"] = int(bf_mesh.bool_parameter)
             _update_alpha_connection(mesh_object)
             _update_parameter_connection(mesh_object)
@@ -2602,55 +2501,10 @@ def import_collision_shapes(
 
 
 def import_animation_ik_atlas(
-    armature_object: bpy.types.Object,
-    animation_set: AnimationSet,
-    bone_list: list[DRSBone],
-) -> None:
-    for atlas in animation_set.ik_atlases:
-        # Get Bone with same Identifier
-        bone = next((b for b in bone_list if b.identifier == atlas.identifier), None)
-        if bone is None:
-            logger.log(
-                f"Bone with identifier {atlas.identifier} not found in bone list.",
-                "Warning",
-                "WARNING",
-            )
-            continue
-        # Get the Pose Bone
-        pose_bone = armature_object.pose.bones.get(bone.name)
-        if pose_bone is None:
-            logger.log(
-                f"Pose bone {bone.name} not found in armature.",
-                "Warning",
-                "WARNING",
-            )
-            continue
-        # Mark the Bone as Active
-        armature_object.data.bones.active = armature_object.data.bones[bone.name]
-        # Remove a previously added constraint with the same name if exists
-        constraint_name = "IK_Atlas_LimitRotation"
-        for con in list(pose_bone.constraints):
-            if con.name == constraint_name:
-                pose_bone.constraints.remove(con)
-        # Create a new Limit Rotation constraint
-        limit_rot = pose_bone.constraints.new(type="LIMIT_ROTATION")
-        limit_rot.name = constraint_name
-        # I want to loop the constraints (0, 1, 2) but get the according value as str (x, y, z)
-        for i in range(3):
-            constaint = atlas.constraints[i]
-            if i == 0:
-                limit_rot.use_limit_x = True
-                limit_rot.min_x = constaint.left_angle
-                limit_rot.max_x = constaint.right_angle
-            elif i == 1:
-                limit_rot.use_limit_y = True
-                limit_rot.min_y = constaint.left_angle
-                limit_rot.max_y = constaint.right_angle
-            elif i == 2:
-                limit_rot.use_limit_z = True
-                limit_rot.min_z = constaint.left_angle
-                limit_rot.max_z = constaint.right_angle
-        limit_rot.owner_space = "LOCAL"
+    armature_object, animation_set, bone_list, *, create_limits=True,
+):
+    from sr_impex.blender.editors.ik_atlas_editor import import_atlas
+    import_atlas(armature_object, animation_set, bone_list, create_limits)
 
 
 def import_cgeo_mesh(cgeo_mesh: CGeoMesh, collection: bpy.types.Collection) -> None:
@@ -2877,7 +2731,12 @@ def load_drs(
     start_time = time.time()
     base_name = os.path.basename(filepath).split(".")[0]
     dir_name = os.path.dirname(filepath)
+    from sr_impex.blender.asset_resolution import library as model_library
+    model_library(context,filepath).refresh()
     drs_file: DRS = DRS().read(filepath)
+    if hasattr(drs_file,'unsupported_effect_set_version'):
+        logger.log(f'Legacy EffectSet v{drs_file.unsupported_effect_set_version} is retained without preview. Saving a new EffectSet replaces it.',
+                   'Legacy EffectSet','WARNING')
 
     from sr_impex.blender.effect_preview import stop_other_audio
     stop_other_audio(context.scene)
@@ -2890,6 +2749,8 @@ def load_drs(
     from sr_impex.utilities.building_export import persist_resource
     persist_resource(source_collection,filepath,drs_file)
     source_collection['_sr_format']='DRS'
+    if hasattr(drs_file,'unsupported_effect_set_version'):
+        source_collection['_sr_legacy_effectset_version']=drs_file.unsupported_effect_set_version
     source_collection['_sr_node_inventory']=json.dumps([n.name for n in drs_file.nodes[1:]])
     if drs_file.collision_shape is not None:
         from sr_impex.utilities.resource_container import payload_bytes
@@ -2941,14 +2802,14 @@ def load_drs(
                     if variant_dir in ("", "."):
                         referenced_animation_files.add(variant.file.lower())
                     # Ensure file exists
-                    if not os.path.exists(os.path.join(dir_name, variant.file)):
+                    if not os.path.exists(import_file(dir_name, variant.file,required=False)):
                         logger.log(
                             f"Animation file {variant.file} not found in {dir_name}.",
                             "Warning",
                             "WARNING",
                         )
                         continue
-                    ska_file: SKA = SKA().read(os.path.join(dir_name, variant.file))
+                    ska_file: SKA = SKA().read(import_file(dir_name, variant.file))
                     # Create the Animation
                     import_ska_animation(
                         ska_file,
@@ -3012,13 +2873,13 @@ def load_drs(
                     )
 
     if (
-        import_ik_atlas
-        and drs_file.csk_skeleton is not None
+        drs_file.csk_skeleton is not None
         and armature_object is not None
         and drs_file.animation_set is not None
         and bone_list is not None
     ):
-        import_animation_ik_atlas(armature_object, drs_file.animation_set, bone_list)
+        import_animation_ik_atlas(armature_object, drs_file.animation_set, bone_list,
+                                  create_limits=import_ik_atlas)
 
     if import_modules and drs_file.cdrw_locator_list is not None:
         slocator_collection = bpy.data.collections.new("SLocators_Collection")
@@ -3103,6 +2964,8 @@ def load_drs(
             apply_joint_display(armature_object)
 
 
+    from sr_impex.blender.external_resources import remember_imported
+    remember_imported(source_collection)
     # Print the Time Measurement
     logger.log(
         f"Imported {base_name} in {time.time() - start_time:.2f} seconds.",
@@ -3729,16 +3592,20 @@ def create_mesh(
     color_attribute=mesh.data.color_attributes.get(COLOR_ATTRIBUTE) if use_color_stream else None
     if use_color_stream and (not color_attribute or color_attribute.domain!='POINT'):
         raise ValueError(f"{mesh.name}: SR Color0 must be a point-domain color attribute")
-    if use_color_stream and add_skin_mesh:
-        raise ValueError(f"{mesh.name}: skinned 0x28001 color streams are not yet verified")
-    if use_color_stream and mesh.data.get('_sr_color_stream_count',1)!=1:
-        raise ValueError(f"{mesh.name}: multi-stream 0x28001 export is not yet verified")
+    color_revisions=list(mesh.data.get('_sr_color_stream_revisions',[0x28001])) if use_color_stream else []
+    if use_color_stream and (not color_revisions or color_revisions[0]!=0x28001 or
+                            len(set(color_revisions))!=len(color_revisions) or
+                            any(r not in (0x28001,12288,2049,131073,12) for r in color_revisions)):
+        raise ValueError(f"{mesh.name}: unsupported vertex-color stream layout")
     if use_color_stream:
         from sr_impex.blender.editors.material_editor import modern
         material=mesh.active_material
         if not modern(material) or material.drs_settings.material_type not in ('Textured','SimpleTextured'):
             raise ValueError(f"{mesh.name}: 0x28001 export currently requires Textured or SimpleTextured material")
-    new_mesh.mesh_count = 1 if use_color_stream else (2 if not add_skin_mesh else 3)
+    if use_color_stream:
+        color_revisions=[r for r in color_revisions if r!=12]
+        if add_skin_mesh:color_revisions.append(12)
+    new_mesh.mesh_count = len(color_revisions) if use_color_stream else (2 if not add_skin_mesh else 3)
     new_mesh.mesh_data = []
 
     _mesh_0_data = MeshData()
@@ -3836,6 +3703,16 @@ def create_mesh(
 
     new_mesh.mesh_data.append(_mesh_0_data)
     if not use_color_stream:new_mesh.mesh_data.append(_mesh_1_data)
+    else:
+        for revision in color_revisions[1:]:
+            if revision==12:continue
+            if revision==12288:new_mesh.mesh_data.append(_mesh_1_data)
+            else:
+                stream=MeshData();stream.revision=revision
+                stream.vertex_size=24 if revision==2049 else 20 if revision==131073 else 24
+                stream.vertices=[Vertex(position=v.position,normal=v.normal,texture=v.texture,diffuse=v.diffuse)
+                                 for v in _mesh_0_data.vertices]
+                new_mesh.mesh_data.append(stream)
     if add_skin_mesh:
         new_mesh.mesh_data.append(_mesh_2_data)
 
@@ -3961,7 +3838,7 @@ def create_mesh(
     # -86061050: Bool, Textures, Refraction, Materials, LOD, Empty String, Material Stuff, Flow
 
     new_mesh.material_parameters = -86061050  # Hex: 0xFADED006
-    new_mesh.material_stuff = 0  # Added for Hex 0xFADED004 onwards
+    new_mesh.material_stuff = -1  # Native CDspMaterialCore constructor default.
     # Level of Detail
     new_mesh.level_of_detail = LevelOfDetail()  # Added for Hex 0xFADED002 onwards
     # Empty String
@@ -4600,6 +4477,7 @@ def create_skeleton(
     bone_map: Dict[str, Dict[str, Optional[int]]],
 ) -> CSkSkeleton:
     csk_skeleton = CSkSkeleton()
+    csk_skeleton.version = int(armature_object.data.get(SKELETON_VERSION, 3))
     csk_skeleton.bone_count = 0
     csk_skeleton.bone_matrix_count = 0
     csk_skeleton.bones = []
@@ -4610,6 +4488,9 @@ def create_skeleton(
     identities = export_bone_identities(armature_object.data.bones, bones_list)
     if SUPER_PARENT in armature_object.data:
         csk_skeleton.super_parent.matrix = tuple(armature_object.data[SUPER_PARENT])
+        identity = tuple(value for row in Matrix.Identity(4) for value in row)
+        if tuple(csk_skeleton.super_parent.matrix) != identity:
+            csk_skeleton.version = 3  # Only v3 can represent a nonidentity SuperParent.
     for bone in armature_object.data.bones:
         version = identities[bone.name]["key"]
         # Insert the bone into the list, sorted by version number
@@ -4839,28 +4720,6 @@ def create_animation_set(model_name: str, armature_object: bpy.types.Object, bon
     anim.mode_animation_key_count = len(anim.mode_animation_keys)
 
     # ---- Marker sets -----------------------------------------------------------------
-    def _to_uint32(v) -> int:
-        """Return a non-negative uint32 from int/str/hex/anything."""
-        try:
-            if isinstance(v, int):
-                return v & 0xFFFFFFFF
-            s = str(v).strip()
-            # decimal?
-            try:
-                return int(s) & 0xFFFFFFFF
-            except Exception:
-                pass
-            # hex (allow 0x prefix or plain hex)
-            try:
-                return int(s, 16) & 0xFFFFFFFF
-            except Exception:
-                pass
-            # fallback: stable hash → first 4 bytes (little endian)
-            h = hashlib.sha1(s.encode("utf-8")).digest()[:4]
-            return int.from_bytes(h, "little", signed=False)
-        except Exception:
-            return 0
-
     anim.animation_marker_sets = []
     anim.animation_marker_count = 0
 
@@ -4877,36 +4736,36 @@ def create_animation_set(model_name: str, armature_object: bpy.types.Object, bon
             ms.name = name
             ms.length = len(ms.name)
 
-            raw_id = msd.get("animation_marker_id", 0)
-            ms.animation_marker_id = _to_uint32(raw_id)
+            raw_id = msd.get("animation_marker_id")
+            ms.animation_marker_id = preserve_animation_crc(raw_id, name)
 
-            # we keep exactly one marker per set; use first if multiple
-            md = (msd.get("markers") or [{}])[0] or {}
-            am = AnimationMarker()
-            am.is_spawn_animation = int(md.get("is_spawn_animation", 0) or 0)
-            am.time = float(md.get("time", 0.0) or 0.0)
+            ms.animation_markers = []
+            for md in msd.get("markers") or []:
+                am = AnimationMarker()
+                am.is_spawn_animation = int(md.get("is_spawn_animation", 0) or 0)
+                am.time = float(md.get("time", 0.0) or 0.0)
 
-            # accept both "direction/position" and legacy "dir/pos" keys
-            dir3 = md.get("direction")
-            if dir3 is None:
-                dir3 = md.get("dir", [0.0, 0.0, 1.0])
-            pos3 = md.get("position")
-            if pos3 is None:
-                pos3 = md.get("pos", [0.0, 0.0, 0.0])
+                # accept both "direction/position" and legacy "dir/pos" keys
+                dir3 = md.get("direction")
+                if dir3 is None:
+                    dir3 = md.get("dir", [0.0, 0.0, 1.0])
+                pos3 = md.get("position")
+                if pos3 is None:
+                    pos3 = md.get("pos", [0.0, 0.0, 0.0])
 
-            am.direction = Vector3(
-                x=float(dir3[0] if len(dir3) > 0 else 0.0),
-                y=float(dir3[1] if len(dir3) > 1 else 0.0),
-                z=float(dir3[2] if len(dir3) > 2 else 0.0),
-            )
-            am.position = Vector3(
-                x=float(pos3[0] if len(pos3) > 0 else 0.0),
-                y=float(pos3[1] if len(pos3) > 1 else 0.0),
-                z=float(pos3[2] if len(pos3) > 2 else 0.0),
-            )
+                am.direction = Vector3(
+                    x=float(dir3[0] if len(dir3) > 0 else 0.0),
+                    y=float(dir3[1] if len(dir3) > 1 else 0.0),
+                    z=float(dir3[2] if len(dir3) > 2 else 0.0),
+                )
+                am.position = Vector3(
+                    x=float(pos3[0] if len(pos3) > 0 else 0.0),
+                    y=float(pos3[1] if len(pos3) > 1 else 0.0),
+                    z=float(pos3[2] if len(pos3) > 2 else 0.0),
+                )
 
-            ms.animation_markers = [am]
-            ms.marker_count = 1
+                ms.animation_markers.append(am)
+            ms.marker_count = len(ms.animation_markers)
 
             anim.animation_marker_sets.append(ms)
         except Exception:
@@ -4914,6 +4773,14 @@ def create_animation_set(model_name: str, armature_object: bpy.types.Object, bon
             continue
 
     anim.animation_marker_count = len(anim.animation_marker_sets)
+
+    anim.uk_ints = [int(word) for word in blob.get("ik_transform_words", [])]
+    if len(anim.uk_ints)%3:raise ValueError('IK transform scale entries require joint/translation/rotation triples')
+    if armature_object:
+        from sr_impex.utilities.skeleton_metadata import remap_joint_index
+        for index in range(0,len(anim.uk_ints),3):
+            anim.uk_ints[index]=remap_joint_index(armature_object,anim.uk_ints[index],bone_map)
+    anim.uk_len = len(anim.uk_ints) // 3
 
     # ---- IK Atlases ----------------------------------------------------------------------
     # Its always empty in the blob but we already imported them in the normal procedure and maybe we have new ones later
@@ -5011,12 +4878,7 @@ def create_animation_timings(source_collection=None) -> Optional[AnimationTiming
         return None
 
     blob = _read_blob(col)
-    timings_list = blob.get("timings") or []
-    if not timings_list:
-        return AnimationTimings()
-
-    # Use the existing helper to map blob -> AnimationTimings
-    return blob_to_animationtimings({"timings": timings_list})
+    return blob_to_animationtimings(blob)
 
 
 def create_bone_map(
@@ -5191,6 +5053,20 @@ def _ska_names_from_blob(col: bpy.types.Collection) -> list[str]:
     return out
 
 
+def resolve_source_ska(current_collection, source_name, context, library=None):
+    """Same unloaded-clip resolution for export and its preflight."""
+    from pathlib import Path
+    source_path=current_collection.get('_bmg_source_path','')
+    if not source_name.lower().endswith('.ska'):source_name+='.ska'
+    from sr_impex.blender.asset_resolution import library as model_library
+    from sr_impex.utilities.effect_assets import Asset
+    library=library or model_library(context,source_path)
+    relative=Asset(Path(source_path).name,Path(source_path)) if source_path else None
+    source=library.resolve(source_name,relative).materialize(
+        Path(bpy.utils.user_resource('DATAFILES',path='sr_impex/scale_export',create=True)))
+    return source,library
+
+
 def export_ska_actions_all(
     folder_path: str,
     current_collection: bpy.types.Collection,
@@ -5198,42 +5074,41 @@ def export_ska_actions_all(
     ska_name_map: dict[str, str] | None = None,
     export_tangents: bool = True,
     armature: bpy.types.Object = None,
+    model_scale: float = 1.,
 ):
-    """
-    Exportiere alle SKA-Dateien, die im Animation-Blob referenziert werden.
-
-        Wichtiger Punkt:
-        - Der Dateiname auf Disk orientiert sich an der finalen Export-Benennung
-            (ska_name_map) und fällt zurück auf den Blob-Namen, falls kein Mapping existiert.
-        - Die passende Action wird über _resolve_action_from_blob_name()
-            (plus Fallbacks) gesucht.
-    """
-    ska_basenames = _ska_names_from_blob(current_collection)
+    """Export every referenced clip; preserve unloaded SKAs instead of guessing an Action."""
+    from sr_impex.utilities.helpers import _collect_ska_references
+    references=_collect_ska_references(current_collection)
+    originals={_norm_ska_key(name):original for name,original in references if original}
+    ska_basenames = list(dict.fromkeys(name[:-4] if name.lower().endswith('.ska') else name
+                                     for name,_ in references))
     if not ska_basenames:
         return
 
+    scale_library=None
     for base in ska_basenames:
         base = (base or "").strip()
         if not base:
             continue
 
-        act_name = _resolve_action_from_blob_name(current_collection, base)
-
-        if not act_name or bpy.data.actions.get(act_name) is None:
-            for cand in (base, base + ".ska", base.split(".")[0]):
-                if bpy.data.actions.get(cand) is not None:
-                    act_name = cand
-                    break
-
-        if not act_name or bpy.data.actions.get(act_name) is None:
-            continue
+        # Never substitute a similarly named clip while resizing unloaded SKAs.
+        act_name = _resolve_action_from_blob_name(current_collection, base+'.ska',strict=True)
 
         export_key = _norm_ska_key(base)
-        mapped_name = (ska_name_map or {}).get(export_key)
-        final_base = mapped_name or base
+        final_base = (ska_name_map or {}).get(export_key) or base
+        if not act_name:
+            from pathlib import Path
+            from sr_impex.utilities.model_size import scale_ska
+            source_name=originals.get(export_key) or base+'.ska'
+            source,scale_library=resolve_source_ska(current_collection,source_name,context,scale_library)
+            ska=SKA().read(str(source));scale_ska(ska,model_scale)
+            output=Path(folder_path)/(final_base if final_base.lower().endswith('.ska') else final_base+'.ska')
+            output.parent.mkdir(parents=True,exist_ok=True)
+            ska.write(str(output))
+            continue
 
         export_ska(context, os.path.join(folder_path, final_base), act_name,
-                   export_tangents=export_tangents, armature=armature)
+                   export_tangents=export_tangents, armature=armature,model_scale=model_scale)
 
 
 def _isolated_export(function):
@@ -5255,8 +5130,60 @@ def _isolated_export(function):
     return run
 
 
+def save_drs(context,filepath,split_mesh_by_uv_islands=True,flip_normals=False,keep_debug_collections=False,
+             model_type='StaticObjectNoCollision',model_name='',export_all_ska_actions=True,
+             set_model_name_prefix='none',auto_fix_quad_faces=True,export_tangents=True,mip_maps='auto',
+             source_root=None,dependency_mode='CUSTOM',show_summary=True,preview_textures=None):
+    """Validate and stage a complete model package before publishing any files."""
+    from pathlib import Path
+    import tempfile,shutil
+    from sr_impex.utilities.artist_context import find_model
+    from sr_impex.blender.export_validation import refresh_report
+    from sr_impex.blender.external_resources import package_resources
+    root=source_root or find_model(context,kind='DRS')
+    if root is None:return {'CANCELLED'}
+    destination=Path(filepath).with_suffix('.drs').resolve()
+    issues=refresh_report(context,root,model_type=model_type,include_skas=export_all_ska_actions,filepath=str(destination))
+    if any(i.severity=='ERROR' for i in issues):
+        for issue in issues:
+            if issue.severity=='ERROR':logger.log(issue.message,'Export Check','ERROR')
+        return {'CANCELLED'}
+    try:
+        with tempfile.TemporaryDirectory(prefix='sr-model-package-') as temporary:
+            stage=Path(temporary)/(destination.parent.name or 'export');stage.mkdir()
+            used_textures = {}
+            token = _preview_textures.set((preview_textures, used_textures) if preview_textures is not None else None)
+            try:
+                result=_save_drs_content(context,str(stage/destination.name),split_mesh_by_uv_islands,
+                    flip_normals,keep_debug_collections,model_type,model_name or destination.stem,export_all_ska_actions,
+                    set_model_name_prefix,auto_fix_quad_faces,export_tangents,mip_maps,root)
+            finally:
+                _preview_textures.reset(token)
+            if result!={'FINISHED'}:return result
+            generated=stage/((model_name or destination.stem)+'.drs')
+            package_resources(context,root,stage,[(generated.name,root.get('_bmg_source_path',''))],
+                dependency_mode,{'mip_maps':mip_maps,'auto_fix_quad_faces':auto_fix_quad_faces,'split_mesh_by_uv_islands':split_mesh_by_uv_islands,'export_all_ska_actions':export_all_ska_actions},generated.stem)
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            for path in sorted(stage.rglob('*'),key=lambda p:(p==generated,str(p))):
+                if path.is_file():
+                    target=destination.parent/path.relative_to(stage)
+                    target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(path,target)
+            if preview_textures is not None:
+                preview_textures.clear()
+                preview_textures.update(used_textures)
+    except Exception as exc:
+        report=context.window_manager.sr_model_report;report.root=root
+        issue=report.issues.add();issue.severity='ERROR';issue.message='External resources: '+str(exc)
+        if show_summary:
+            logger.log(str(exc),'Package Export Error','ERROR');logger.display()
+        return {'CANCELLED'}
+    if show_summary:
+        logger.log('Model package exported successfully.','Export Complete','INFO');logger.display()
+    return {'FINISHED'}
+
+
 @_isolated_export
-def save_drs(
+def _save_drs_content(
     context: bpy.types.Context,
     filepath: str,
     split_mesh_by_uv_islands: bool,
@@ -5269,6 +5196,7 @@ def save_drs(
     auto_fix_quad_faces: bool,
     export_tangents: bool = True,
     mip_maps: str = "auto",
+    source_root=None,
 ):
     """Save the DRS file."""
     global texture_cache_col, texture_cache_nor, texture_cache_par, texture_cache_ref, texture_cache_flu, texture_cache_env  # pylint: disable=global-statement
@@ -5280,10 +5208,22 @@ def save_drs(
     # === PRE-VALIDITY CHECKS =================================================
     # Ensure active collection is valid
     from sr_impex.utilities.artist_context import find_model
-    source_collection = find_model(context,kind='DRS')
+    source_collection = source_root or find_model(context,kind='DRS')
     if source_collection is None:
         logger.log('Select a mesh belonging to one Skylords model before exporting.', 'Export Error', 'ERROR')
         return abort(keep_debug_collections,None)
+    from sr_impex.blender.model_size import factor as size_factor,ensure as ensure_size
+    from sr_impex.blender.export_validation import check_export
+    issues,mesh_count,triangle_count=check_export(context,source_collection,model_type,export_all_ska_actions,filepath=filepath)
+    from sr_impex.blender.model_check import store_report
+    if hasattr(context.window_manager,'sr_model_report'):store_report(context,source_collection,issues,mesh_count,triangle_count)
+    if any(issue.severity=='ERROR' for issue in issues):
+        for issue in issues:
+            if issue.severity=='ERROR':logger.log(issue.message,'Export Check','ERROR')
+        return abort(keep_debug_collections,None)
+    model_size=size_factor(source_collection)
+    if model_size!=1.:ensure_size(source_collection)
+    if model_size!=1. and model_type.startswith('Animated'):export_all_ska_actions=True
     if not verify_collections(source_collection, model_type):
         return abort(keep_debug_collections, None)
 
@@ -5426,7 +5366,8 @@ def save_drs(
         export_prefix = None
 
     # Build name mapping once so AnimationSet, EffectSet and SKA files share consistent naming
-    ska_name_map = build_ska_export_name_map(source_collection_copy, export_prefix)
+    ska_name_map = build_ska_export_name_map(source_collection_copy, export_prefix,strict=True) if export_all_ska_actions else {}
+    animation_crc_map = {}
 
     # === CREATE DRS STRUCTURE =================================================
     folder_path = os.path.dirname(filepath)
@@ -5450,6 +5391,8 @@ def save_drs(
             mip_maps,
             env_cubemap_image,
         )
+        from sr_impex.utilities.resource_editing import preserve_mesh_file_layout
+        if cdsp_mesh_file is not None:preserve_mesh_file_layout(source_collection_copy,cdsp_mesh_file)
         if cdsp_mesh_file is None:
             logger.log("Failed to create CDspMeshFile.", "Mesh File Error", "ERROR")
             return abort(keep_debug_collections, source_collection_copy)
@@ -5519,7 +5462,7 @@ def save_drs(
                 )
                 return abort(keep_debug_collections, source_collection_copy)
             try:
-                _apply_ska_name_map_to_animation_set(new_drs_file.animation_set, ska_name_map)
+                animation_crc_map.update(_apply_ska_name_map_to_animation_set(new_drs_file.animation_set, ska_name_map))
             except Exception as e:
                 logger.log(
                     f"Warning: failed to apply SKA name map to AnimationSet: {e}",
@@ -5568,6 +5511,8 @@ def save_drs(
             )
             from sr_impex.utilities.resource_editing import preserve_metadata
             new_drs_file.cdrw_locator_list = preserve_metadata(source_collection_copy,'CDrwLocatorList',new_drs_file.cdrw_locator_list)
+            from sr_impex.utilities.skeleton_metadata import remap_locator_joints
+            remap_locator_joints(source_collection_copy,new_drs_file.cdrw_locator_list,armature_object,bone_map)
             if new_drs_file.cdrw_locator_list is None:
                 logger.log(
                     "Failed to create CDrwLocatorList.",
@@ -5608,21 +5553,29 @@ def save_drs(
             )
             return abort(keep_debug_collections, source_collection_copy)
 
+    _remap_timing_animation_crcs(new_drs_file.animation_timings, animation_crc_map)
     new_drs_file.update_offsets()
 
     # === SAVE THE DRS FILE ====================================================
     try:
         import tempfile
-        from sr_impex.utilities.resource_editing import apply_node_policy,preserve_opaque_nodes
+        from sr_impex.utilities.resource_editing import apply_node_policy,preserve_opaque_nodes,source_bytes
+        from sr_impex.utilities.resource_container import preserve_node_texts
         destination=Path(folder_path)/(model_name+'.drs')
         with tempfile.TemporaryDirectory(prefix='sr-drs-validate-') as staging:
             candidate=Path(staging)/destination.name
             new_drs_file.save(str(candidate))
             patched=apply_node_policy(candidate.read_bytes(),source_collection_copy)
             patched=preserve_opaque_nodes(patched,source_collection_copy)
+            original=source_bytes(source_collection_copy)
+            if original:
+                patched=preserve_node_texts(patched,original)
+            from sr_impex.utilities.model_size import scale_export_metadata
+            collision_from_scene=any(c.name.startswith('CollisionShapes_Collection') and
+                any(o.type=='MESH' for o in c.all_objects) for c in source_collection.children)
+            patched=scale_export_metadata(patched,model_size,collision_from_scene)
             candidate.write_bytes(patched)
             DRS().read(str(candidate))
-            destination.write_bytes(patched)
     except ExportError as e:
         logger.log(str(e), "Export Error", "ERROR")
         return abort(keep_debug_collections, source_collection_copy)
@@ -5638,7 +5591,16 @@ def save_drs(
             "AnimatedUnit",
         ]:
             # Namen & Prefix kommen jetzt ausschließlich aus dem Blob
-            export_ska_actions_all(folder_path, source_collection_copy, context, ska_name_map, export_tangents=export_tangents)
+            with tempfile.TemporaryDirectory(prefix='sr-ska-export-') as staging:
+                export_ska_actions_all(staging, source_collection_copy, context, ska_name_map,
+                                      export_tangents=export_tangents,model_scale=model_size,armature=armature_object)
+                for clip in Path(staging).rglob('*.ska'):
+                    SKA().read(str(clip))
+                for clip in Path(staging).rglob('*.ska'):
+                    output=Path(folder_path)/clip.relative_to(staging)
+                    output.parent.mkdir(parents=True,exist_ok=True)
+                    output.write_bytes(clip.read_bytes())
+        destination.write_bytes(patched)
     except Exception as e:  # pylint: disable=broad-except
         logger.log(f"Error exporting SKA actions: {e}", "SKA Export Error", "ERROR")
         return abort(keep_debug_collections, source_collection_copy)
@@ -5648,8 +5610,6 @@ def save_drs(
     if not keep_debug_collections:
         bpy.data.collections.remove(source_collection_copy)
 
-    logger.log("Export completed successfully.", "Export Complete", "INFO")
-    logger.display()
     # Cleanup
     texture_cache_col = {}
     texture_cache_nor = {}

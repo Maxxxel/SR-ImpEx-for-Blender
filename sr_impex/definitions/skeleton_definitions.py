@@ -69,13 +69,25 @@ class Bone:
 class BoneMatrix:
     bone_vertices: List["BoneVertex"] = field(default_factory=list)
 
-    def read(self, file: BinaryIO) -> "BoneMatrix":
-        self.bone_vertices = [BoneVertex().read(file) for _ in range(4)]
+    def read(self, file: BinaryIO, version: int = 2) -> "BoneMatrix":
+        if version == 1:
+            reverse, parent = unpack('<Ii', file.read(8))
+            positions = [Vector3().read(file) for _ in range(4)]
+            extras = unpack('<2i', file.read(8))
+            self.bone_vertices = [BoneVertex(position, word) for position, word in
+                                  zip(positions, (parent, reverse, *extras))]
+        else:
+            self.bone_vertices = [BoneVertex().read(file) for _ in range(4)]
         return self
 
-    def write(self, file: BinaryIO):
-        for bone_vertex in self.bone_vertices:
-            bone_vertex.write(file)
+    def write(self, file: BinaryIO, version: int = 2):
+        if version == 1:
+            file.write(pack('<Ii', self.bone_vertices[1].parent, self.bone_vertices[0].parent))
+            for row in self.bone_vertices: row.position.write(file)
+            file.write(pack('<2i', self.bone_vertices[2].parent, self.bone_vertices[3].parent))
+        else:
+            for bone_vertex in self.bone_vertices:
+                bone_vertex.write(file)
 
     def size(self) -> int:
         return sum(bv.size() for bv in self.bone_vertices)
@@ -142,9 +154,9 @@ class CSkSkeleton:
         self.magic, self.version, self.bone_matrix_count = unpack("<III", file.read(12))
         if self.magic != 0x5CE1E704:
             raise ValueError(f"Invalid CSkSkeleton magic 0x{self.magic:08x}")
-        if self.version not in (2, 3):
-            raise ValueError(f"Unsupported CSkSkeleton version {self.version}; expected 2 or 3")
-        self.bone_matrices = [BoneMatrix().read(file) for _ in range(self.bone_matrix_count)]
+        if self.version not in (1, 2, 3):
+            raise ValueError(f"Unsupported CSkSkeleton version {self.version}; expected 1, 2 or 3")
+        self.bone_matrices = [BoneMatrix().read(file, self.version) for _ in range(self.bone_matrix_count)]
         self.bone_count = unpack("<I", file.read(4))[0]
         self.bones = [Bone().read(file) for _ in range(self.bone_count)]
         self.super_parent = (Matrix4x4().read(file) if self.version == 3 else
@@ -182,12 +194,12 @@ class CSkSkeleton:
                 raise ValueError("Skeleton matrix metadata index does not point back to its joint")
 
     def write(self, file: BinaryIO) -> None:
-        if self.magic != 0x5CE1E704 or self.version not in (2, 3):
+        if self.magic != 0x5CE1E704 or self.version not in (1, 2, 3):
             raise ValueError("Unsupported CSkSkeleton header")
         self.validate()
         file.write(pack("<III", self.magic, self.version, self.bone_matrix_count))
         for bone_matrix in self.bone_matrices:
-            bone_matrix.write(file)
+            bone_matrix.write(file, self.version)
         file.write(pack("<I", self.bone_count))
         for bone in self.bones:
             bone.write(file)

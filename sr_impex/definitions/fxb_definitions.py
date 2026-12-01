@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from struct import pack, unpack
 from typing import BinaryIO, List, Optional, Tuple, Union
 
-from sr_impex.definitions.base_types import Vector3
+from sr_impex.definitions.base_types import Vector3, _read_node_text, _write_node_text, _node_text
 
 
 @dataclass(eq=False, repr=False)
@@ -155,48 +155,27 @@ class Vector3Keyframe(TrackKeyframe):
 
 
 def _read_entries_and_control_points(file: BinaryIO) -> Tuple[List[TrackKeyframe], List[TrackKeyframe]]:
-    entries: List[TrackKeyframe] = []
-    control_points: List[TrackKeyframe] = []
-    current_header = unpack("I", file.peek(4))[0]
-
-    if current_header == FloatKeyframe().header:
-        while current_header == FloatKeyframe().header:
-            keyframe = FloatKeyframe().read(file)
-            entries.append(keyframe)
-            current_header = unpack("I", file.peek(4))[0]
-
-        control_data_header = unpack("I", file.read(4))[0]
-
-        if control_data_header == FloatKeyframe().start_control_point_header:
-            current_header = unpack("I", file.peek(4))[0]
-            while current_header == FloatKeyframe().control_point_header:
-                keyframe = FloatKeyframe().read(file)
-                control_points.append(keyframe)
-                current_header = unpack("I", file.peek(4))[0]
-
-            end_control_point_header = unpack("I", file.read(4))[0]
-            assert end_control_point_header == 0xF876AC3E, f"Invalid end control point header: {end_control_point_header}"
-    elif current_header == Vector3Keyframe().header:
-        while current_header == Vector3Keyframe().header:
-            keyframe = Vector3Keyframe().read(file)
-            entries.append(keyframe)
-            current_header = unpack("I", file.peek(4))[0]
-
-        control_data_header = unpack("I", file.read(4))[0]
-
-        if control_data_header == Vector3Keyframe().start_control_point_header:
-            current_header = unpack("I", file.peek(4))[0]
-            while current_header == Vector3Keyframe().control_point_header:
-                keyframe = Vector3Keyframe().read(file)
-                control_points.append(keyframe)
-                current_header = unpack("I", file.peek(4))[0]
-
-            end_control_point_header = unpack("I", file.read(4))[0]
-            assert end_control_point_header == 0xF876AC3E, f"Invalid end control point header: {end_control_point_header}"
-    else:
-        raise ValueError(f"Unknown keyframe header: {current_header}")
-
-    return entries, control_points
+    entries, control_points = [], []
+    key_types = {0xF87EF70A: FloatKeyframe, 0xF87E7EC7: Vector3Keyframe,
+                 0xF87E47A7: Vector3Keyframe}  # Quaternion token stores three Euler angles.
+    controls = {0xF87EF7C9: FloatKeyframe, 0xF87E7EC9: Vector3Keyframe}
+    while True:
+        raw = file.peek(4)
+        if len(raw) != 4:
+            raise ValueError('Truncated FX track; missing end token')
+        token, = unpack('<I', raw)
+        if token == 0xF876AC3E:
+            file.read(4)
+            return entries, control_points
+        if token in (0xF87EFC95, 0xF87E7C95, 0xF87E4C95, 0xF87E47C9):
+            # Quaternion control tag 47C9 has NO following time/value payload.
+            file.read(4)
+        elif token in key_types:
+            entries.append(key_types[token]().read(file))
+        elif token in controls:
+            control_points.append(controls[token]().read(file))
+        else:
+            raise ValueError(f'Unknown FX keyframe token {token:#x}')
 
 
 @dataclass(eq=False, repr=False)
@@ -212,14 +191,17 @@ class Track:
     evaluation_type: int = 0
     entries: List[TrackKeyframe] = field(default_factory=list)
     control_points: List[TrackKeyframe] = field(default_factory=list)
+    quaternion_keys: bool = False
 
     def read(self, file: BinaryIO) -> "Track":
         (self.header, self.version, self.track_type) = unpack("III", file.read(12))
         assert self.header == 0xF876AC30, f"Invalid Track header: {self.header}"
-        assert self.version == 4, f"Unsupported Track version: {self.version}"
         self.length = unpack("f", file.read(4))[0]
-        (self.track_dim, self.track_mode, self.interpolation_type, self.evaluation_type) = unpack("IIII", file.read(16))
+        self.track_dim, self.track_mode = unpack('<2I', file.read(8))
+        self.interpolation_type = unpack('<I', file.read(4))[0] if self.version > 1 else 0
+        self.evaluation_type = unpack('<I', file.read(4))[0] if self.version > 3 else 0
         self.entries, self.control_points = _read_entries_and_control_points(file)
+        self.quaternion_keys = any(key.header == 0xF87E47A7 for key in self.entries)
         if len(self.entries) == 0:
             raise ValueError("Track must have at least one entry")
         return self
@@ -239,13 +221,13 @@ class MaterialTrack:
     track_dim: int = 0
     track_mode: int = 2
     interpolation_type: int = 0
-    vector_prefix: int = 0  # Extra word in vector tracks; meaning still under audit.
+    vector_prefix: int = 0  # Read/discarded by the engine; retained for inspection.
     entries: List[TrackKeyframe] = field(default_factory=list)
     control_points: List[TrackKeyframe] = field(default_factory=list)
 
     def read(self, file: BinaryIO) -> "MaterialTrack":
         header, self.version, self.parameter_type, self.semantic = unpack('<4I', file.read(16))
-        if header != 0xF876AC30 or self.version != 1 or self.parameter_type not in (0, 1, 2):
+        if header != 0xF876AC30 or self.parameter_type not in (0, 1, 2):
             raise ValueError('Unsupported FXB material track header/version/type')
         self.length, self.track_dim, self.track_mode, self.interpolation_type = unpack('<f3I', file.read(16))
         if self.parameter_type == 1:
@@ -262,6 +244,7 @@ class MaterialTrack:
                 result.append(TrackKeyframe(frame=values[0], data=values[1] if width == 1 else tuple(values[1:])))
             return result
         self.entries = entries(key_header)
+        self.control_points = []
         if unpack('<I', file.peek(4))[0] == cp_start:
             file.read(4)
             self.control_points = entries(cp_header)
@@ -280,8 +263,9 @@ class MaterialBlock:
 
     def read(self, file: BinaryIO) -> "MaterialBlock":
         header, self.version, self.material_id = unpack('<3I', file.read(12))
-        if header != 0xF84D4154 or self.version != 0:
+        if header != 0xF84D4154:
             raise ValueError('Unsupported FXB material block')
+        self.tracks = []
         while unpack('<I', file.peek(4))[0] == 0xF876AC30:
             self.tracks.append(MaterialTrack().read(file))
         end = unpack('<I', file.read(4))[0]
@@ -538,18 +522,30 @@ class Billboard(Element):
         if self.version == 2:
             self.texture_two_length = unpack("I", file.read(4))[0]
             self.texture_two = file.read(self.texture_two_length).decode("utf-8").strip("\x00")
+        else:
+            self.texture_two_length = 0
+            self.texture_two = ""
         return self
 
     def write(self, file: BinaryIO) -> None:
+        if self.version not in (1, 2):
+            raise ValueError(f"Unsupported Billboard version: {self.version}")
+        first = self.texture_one.encode("utf-8")
+        second = self.texture_two.encode("utf-8") if self.version == 2 else b""
+        self.texture_one_length = len(first)
+        self.texture_two_length = len(second)
         file.write(pack("I", self.header))
+        file.write(pack("I", self.version))
         file.write(pack("I", self.texture_one_length))
-        file.write(self.texture_one.encode("utf-8"))
+        file.write(first)
         if self.version == 2:
             file.write(pack("I", self.texture_two_length))
-            file.write(self.texture_two.encode("utf-8"))
+            file.write(second)
 
     def size(self) -> int:
-        return 12 + self.texture_one_length + (8 + self.texture_two_length if self.version == 2 else 0)
+        if self.version not in (1, 2):
+            raise ValueError(f"Unsupported Billboard version: {self.version}")
+        return 12 + len(self.texture_one.encode("utf-8")) + (4 + len(self.texture_two.encode("utf-8")) if self.version == 2 else 0)
 
 
 @dataclass(eq=False, repr=False)
@@ -1045,6 +1041,8 @@ class FxMaster:
     play_length: float = 0.0
     unknown_zero_1: int = 0
     unknown_zero_2: int = 0
+    skeleton_file: str = ""
+    animation_file: str = ""
     header_one: int = 4166473575
     header_two: int = 4166473575
     static_tracks: List[Static] = field(default_factory=list)
@@ -1055,19 +1053,18 @@ class FxMaster:
 
     def read(self, file: BinaryIO) -> "FxMaster":
         (self.version, self.magic, self.revision) = unpack("III", file.read(12))
-        assert self.version == 1, f"Unsupported FxMaster version: {self.version}"
         assert self.magic == 4172197351, f"Invalid FxMaster magic: {self.magic}"
-        assert self.revision == 2, f"Unsupported FxMaster revision: {self.revision}"
         self.name_length = unpack("I", file.read(4))[0]
         self.name = file.read(self.name_length).decode("utf-8").strip("\x00")
         self.length = unpack("f", file.read(4))[0]
         self.setup_file_name_length = unpack("I", file.read(4))[0]
         self.setup_file_name = file.read(self.setup_file_name_length).decode("utf-8").strip("\x00")
         (self.setup_source_id, self.setup_target_id) = unpack("ii", file.read(8))
-        self.play_length = unpack("f", file.read(4))[0]
-        (self.unknown_zero_1, self.unknown_zero_2) = unpack("II", file.read(8))
-        assert self.unknown_zero_1 == 0, f"Expected unknown_zero_1 to be 0, got {self.unknown_zero_1}"
-        assert self.unknown_zero_2 == 0, f"Expected unknown_zero_2 to be 0, got {self.unknown_zero_2}"
+        self.play_length = unpack("f", file.read(4))[0] if self.revision > 1 else 0.
+        self.skeleton_file = _read_node_text(file)
+        self.animation_file = _read_node_text(file)
+        self.unknown_zero_1 = len(_node_text(self.skeleton_file))
+        self.unknown_zero_2 = len(_node_text(self.animation_file))
         (self.header_one, self.header_two) = unpack("II", file.read(8))
         assert self.header_one == 4166473575, f"Invalid header_one: {self.header_one}"
         assert self.header_two == 4166473575, f"Invalid header_two: {self.header_two}"
@@ -1084,6 +1081,8 @@ class FxMaster:
         return self
 
     def write(self, file: BinaryIO) -> None:
+        if self.special_effect.children:
+            raise ValueError('FX tree authoring is not supported; preserve the original FxMaster payload')
         file.write(pack("III", self.version, self.magic, self.revision))
         file.write(pack("I", self.name_length))
         file.write(self.name.encode("utf-8"))
@@ -1091,8 +1090,10 @@ class FxMaster:
         file.write(pack("I", self.setup_file_name_length))
         file.write(self.setup_file_name.encode("utf-8"))
         file.write(pack("ii", self.setup_source_id, self.setup_target_id))
-        file.write(pack("f", self.play_length))
-        file.write(pack("II", self.unknown_zero_1, self.unknown_zero_2))
+        if self.revision > 1:
+            file.write(pack("f", self.play_length))
+        self.unknown_zero_1 = _write_node_text(file, self.skeleton_file)
+        self.unknown_zero_2 = _write_node_text(file, self.animation_file)
         file.write(pack("II", self.header_one, self.header_two))
         for static_track in self.static_tracks:
             static_track.write(file)
@@ -1103,7 +1104,9 @@ class FxMaster:
         # Elements currently omitted; implement when writing FX trees is needed.
 
     def size(self) -> int:
-        size = 12 + 4 + self.name_length + 4 + 4 + self.setup_file_name_length + 8 + 4 + 8 + 8 + 4 + 4
+        size = (12 + 4 + self.name_length + 4 + 4 + self.setup_file_name_length + 8
+                + (4 if self.revision > 1 else 0) + 8 + len(_node_text(self.skeleton_file))
+                + len(_node_text(self.animation_file)) + 8 + 4 + 4)
         for static_track in self.static_tracks:
             size += static_track.size()
         for track in self.tracks:

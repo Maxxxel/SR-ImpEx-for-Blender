@@ -157,7 +157,7 @@ class ModeAnimationKey:
             self.special_mode = unpack("h", file.read(2))[0]
         elif self.type == 6:
             self.unknown2 = unpack("i", file.read(4))[0]
-            self.vis_job = unpack("h", file.read(2))[0]
+            self.vis_job = unpack("H", file.read(2))[0]
             self.unknown3 = unpack("i", file.read(4))[0]
             self.special_mode = unpack("h", file.read(2))[0]
         self.variant_count = unpack("i", file.read(4))[0]
@@ -184,7 +184,11 @@ class ModeAnimationKey:
             file.write(pack("h", self.special_mode))
         elif self.type == 6:
             file.write(pack("i", self.unknown2))
-            file.write(pack("h", self.vis_job))
+            # Older plugin versions represented the same 16 bits as signed.
+            # Retain those stored values while accepting the engine's uint16.
+            if not -0x8000 <= self.vis_job <= 0xffff:
+                raise ValueError("Visual job ID must fit 16 bits")
+            file.write(pack("H", self.vis_job & 0xffff))
             file.write(pack("i", self.unknown3))
             file.write(pack("h", self.special_mode))
         file.write(pack("i", self.variant_count))

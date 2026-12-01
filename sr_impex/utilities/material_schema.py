@@ -52,11 +52,14 @@ def preview_texture_routes(handler):
                 'Parameter Map':PARAM_ID,'Parameter Alpha':PARAM_ID}
     elif handler in _COMMON_COLOR:
         routes={'Color Map':COLOR_ID,'Color Alpha':COLOR_ID}
+        if handler=='Billboard':routes['Mask Alpha']=SCRATCH_ID
         if handler in ('Cliff','StaticDecal','StaticDecalPreview','Terrain','TerrainMultipass',
                        'TerrainStripe','TerrainStripeMultipass','UIBase'):
             routes['Normal Map']=NORMAL_ID
     elif handler in _CST1_COLOR:
         routes={'Color Map':SCRATCH_ID,'Color Alpha':SCRATCH_ID}
+    elif handler=='VolumetricFog':
+        routes={'Volume Density Map':COLOR_ID}
     return routes
 
 

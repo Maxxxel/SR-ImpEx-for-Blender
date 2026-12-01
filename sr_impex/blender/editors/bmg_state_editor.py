@@ -31,110 +31,34 @@ def stop_damage_preview(context,model=None):
             clear(context.scene,root)
 
 def switch_meshset_state(meshset_collection: bpy.types.Collection, target_state: str):
-    """
-    Switch which state is visible/active for editing in a MeshSet.
-
-    Args:
-        meshset_collection: The MeshSet_N collection
-        target_state: One of 'S0', 'S2', 'S2_with_debris', 'S3_destroyed', 'all_states'
-    """
-    def show_collection_recursive(col):
-        """Recursively show a collection and all its children"""
-        col.hide_viewport = False
-        col.hide_render = False
-        for child in col.children:
-            show_collection_recursive(child)
-
-    # Find States_Collection (may have suffix like .001 if renamed by Blender)
-    states_col = None
-    for child in meshset_collection.children:
-        if child.name.startswith("States_Collection"):
-            states_col = child
-            break
-
-    if not states_col:
-        print(f"[BMG State] No States_Collection found in {meshset_collection.name}")
-        return
-
-    print(f"[BMG State] Switching {meshset_collection.name} to {target_state}")
-    print(f"[BMG State] States_Collection children: {[c.name for c in states_col.children]}")
-
-    # First, make States_Collection itself visible (parent must be visible)
-    states_col.hide_viewport = False
-    states_col.hide_render = False
-
-    # Hide all child states first
-    for col in states_col.children_recursive:
-        col.hide_viewport = True
-        col.hide_render = True
-
-    # Show requested state(s)
-    if target_state == "S0":
-        for child in states_col.children:
-            if child.get('bmg_state_id') == 0 or child.name.startswith("S0_Undamaged"):
-                show_collection_recursive(child)
-                break
-
-    elif target_state == "S2":
-        for child in states_col.children:
-            if child.get('bmg_state_id') == 2 or child.name.startswith("S2_Damaged"):
-                show_collection_recursive(child)
-                break
-
-    elif target_state == "S2_with_debris":
-        # Show S2 damaged state
-        for child in states_col.children:
-            if child.get('bmg_state_id') == 2 or child.name.startswith("S2_Damaged"):
-                print(f"[BMG State] Showing S2_Damaged: {child.name}")
-                show_collection_recursive(child)
-                break
-        # Show S2 debris
-        for child in states_col.children:
-            if child.name.startswith("Debris_Collection"):
-                print(f"[BMG State] Found Debris_Collection: {child.name}")
-                print(f"[BMG State] Debris children: {[c.name for c in child.children]}")
-                child.hide_viewport = False  # Make Debris_Collection itself visible
-                child.hide_render = False
-                for debris_col in child.children:
-                    if debris_col.name.startswith("S2_Debris"):
-                        print(f"[BMG State] Showing S2_Debris: {debris_col.name}")
-                        show_collection_recursive(debris_col)
-                        print(f"[BMG State] S2_Debris visibility: viewport={not debris_col.hide_viewport}, render={not debris_col.hide_render}")
-                        break
-                break
-
-    elif target_state == "S3_destroyed":
-        for child in states_col.children:
-            if child.name.startswith("Debris_Collection"):
-                print(f"[BMG State] Found Debris_Collection for S3: {child.name}")
-                child.hide_viewport = False  # Make Debris_Collection itself visible
-                child.hide_render = False
-                for debris_col in child.children:
-                    print(f"[BMG State] Showing debris: {debris_col.name}")
-                    show_collection_recursive(debris_col)
-                    print(f"[BMG State] Debris visibility after show: viewport={not debris_col.hide_viewport}, render={not debris_col.hide_render}")
-                break
-
-    elif target_state == "all_states":
-        # Show everything for editing
-        states_col.hide_viewport = False
-        for col in states_col.children_recursive:
-            col.hide_viewport = False
-            col.hide_render = False
-
-    elif target_state.startswith('S') and target_state[1:].isdigit():
-        for child in states_col.children:
-            if child.get('bmg_state_id') == int(target_state[1:]):
-                show_collection_recursive(child)
-                break
-
-    # Update active marker
+    """Display the requested resource, without inventing a missing-state fallback."""
+    states=next((c for c in meshset_collection.children if c.name.startswith('States_Collection')),None)
+    if states is None:return
+    states.hide_viewport=False;states.hide_render=False
+    for col in states.children_recursive:col.hide_viewport=True;col.hide_render=True
+    def show(col):
+        visible=bool(col.get('_bmg_artist_visible',True))
+        col.hide_viewport=not visible;col.hide_render=not visible
+        if visible:
+            for sub in col.children:show(sub)
+    if target_state=='all_states':
+        for col in states.children:show(col)
+    else:
+        number=2 if target_state=='S2_with_debris' else 3 if target_state=='S3_destroyed' else int(target_state[1:])
+        for col in states.children:
+            sid=col.get('bmg_state_id')
+            if (sid is not None and int(sid)==number) or (col.name.startswith(f'S{number}_') and not col.name.endswith('_Debris')):
+                show(col);break
+        if target_state in ('S2_with_debris','S3_destroyed'):
+            debris=next((c for c in states.children if c.name.startswith('Debris_Collection')),None)
+            if debris:
+                debris.hide_viewport=False;debris.hide_render=False
+                for col in debris.children:
+                    if col.name.startswith(f'S{number}_Debris'):show(col)
     for obj in meshset_collection.objects:
-        if obj.type == 'EMPTY' and "active_state" in obj:
-            obj["active_state"] = target_state
-            # Also hide markers from scenes imported with older plugin versions.
-            obj.hide_viewport = True
-            obj.hide_render = True
+        if obj.type=='EMPTY' and 'active_state' in obj:
+            obj['active_state']=target_state;obj.hide_viewport=True;obj.hide_render=True
+
 
 
 def _find_parent_collection(
@@ -194,12 +118,8 @@ def _find_active_drs_model_collection(context: bpy.types.Context) -> bpy.types.C
 
 
 def _active_or_first_bmg_model() -> bpy.types.Collection | None:
-    active = _find_active_drs_model_collection(bpy.context)
-    if active and active.name.startswith("DRSModel_"):
-        return active
-    for model in _iter_bmg_models():
-        return model
-    return None
+    from sr_impex.utilities.artist_context import find_model
+    return find_model(bpy.context,kind='BMG')
 
 
 def _sanitize_grid_axis(value: int) -> int:
@@ -476,14 +396,15 @@ def _resolve_meshgrid_center(
 def _iter_bmg_models():
     """Yield all DRSModel collections in the scene."""
     for col in bpy.data.collections:
-        if not col.name.startswith("DRSModel_"):
+        if not col.name.startswith("DRSModel_") or (MESHGRID_BLOB_KEY not in col and col.get('_sr_format')!='BMG'):
             continue
         yield col
 
 
 def _collect_child_collections(prefix: str) -> list[bpy.types.Collection]:
     matches: list[bpy.types.Collection] = []
-    for model in _iter_bmg_models():
+    for model in [_active_or_first_bmg_model()]:
+        if model is None:continue
         for child in model.children_recursive:
             if child.name.startswith(prefix):
                 matches.append(child)
@@ -492,6 +413,7 @@ def _collect_child_collections(prefix: str) -> list[bpy.types.Collection]:
 
 def _set_visibility(collections: list[bpy.types.Collection], visible: bool) -> None:
     for col in collections:
+        col['_bmg_artist_visible']=bool(visible)
         col.hide_viewport = not visible
         col.hide_render = not visible
 
@@ -674,6 +596,10 @@ def _apply_rotation_to_targets(
     model_collection: bpy.types.Collection,
     rotation_degrees: float,
 ) -> None:
+    from sr_impex.blender.building_placement import GRID,ensure
+    if any(o.get(GRID) for o in model_collection.objects):
+        ensure(model_collection)
+        return
     for target in _iter_rotation_targets(model_collection):
         if target.get(MESHGRID_ROT_CTRL_TAG):
             continue
@@ -718,7 +644,8 @@ def _get_grid_fill_material() -> bpy.types.Material:
         mat = bpy.data.materials.new(mat_name)
         mat.use_nodes = False
         mat.diffuse_color = (0.12, 0.65, 0.25, 0.35)  # rgba
-        mat.blend_method = "BLEND"
+        if hasattr(mat,'surface_render_method'):mat.surface_render_method='DITHERED'
+        else:mat.blend_method = "BLEND"
         if bpy.app.version < (4, 3):
             mat.shadow_method = "NONE"
     return mat
@@ -783,8 +710,6 @@ def _build_meshgrid_display(model_collection: bpy.types.Collection) -> bpy.types
         return None
 
     step = float(blob.get("module_distance", MESHGRID_FIXED_CELL_SIZE) or MESHGRID_FIXED_CELL_SIZE)
-    grid_rotation_degrees = float(blob.get("grid_rotation", blob.get("orientation", 0)) or 0)
-    center_x, center_y = _resolve_meshgrid_center(model_collection, blob)
     cells = blob.get("cells", [])
 
     grid_collection, base_grid_name = _ensure_meshgrid_collection(model_collection)
@@ -798,22 +723,18 @@ def _build_meshgrid_display(model_collection: bpy.types.Collection) -> bpy.types
     # Create a root empty so rotation is applied once to the whole grid (avoids overlapping rotated cells)
     root_name = f"{base_grid_name}_GridRoot"
     root_obj = bpy.data.objects.new(root_name, None)
+    root_obj.hide_render=True
     root_obj.empty_display_type = "PLAIN_AXES"
-    root_obj.rotation_euler[MESHGRID_ROT_AXIS_INDEX] = math.radians(180.0 + grid_rotation_degrees)
-    root_obj.parent = game_orientation
-    root_obj.matrix_parent_inverse = game_orientation.matrix_world.inverted()
+    from sr_impex.blender.building_placement import ensure
+    root_obj.parent = ensure(model_collection)
+    root_obj.matrix_parent_inverse.identity()
     grid_collection.objects.link(root_obj)
-    base_x = center_x - ((cols - 1) * step) * 0.5
-    base_y = center_y + ((rows - 1) * step) * 0.5
 
     for idx in range(min(len(cells), rows * cols) if cells else rows * cols):
         col_idx = idx % cols
         row_idx = idx // cols
-        x = base_x + col_idx * step
-        y = base_y - row_idx * step
-
-        grid_x = col_idx - width
-        grid_y = height - row_idx
+        grid_x = row_idx - width
+        grid_y = col_idx - height
 
         meshset_name = f"MeshSet_{idx}"
         name = f"{meshset_name}_GridCell_x{grid_x}_y{grid_y}"
@@ -822,10 +743,10 @@ def _build_meshgrid_display(model_collection: bpy.types.Collection) -> bpy.types
         if idx < len(cells):
             mesh_object_name = cells[idx].get("mesh_object_name", "") or ""
         mesh_obj = bpy.data.objects.get(mesh_object_name) if mesh_object_name else None
-        height = 10.0 if has_mesh else 0.0
-        obj = _create_cell_mesh(name, step, height)
+        obj = _create_cell_mesh(name, step, 0.0)
         obj.parent = root_obj
-        obj.location = (x, y, 0.0)
+        obj.location = (grid_x*step,0.,grid_y*step)
+        obj.rotation_euler.x=math.pi/2
         obj["grid_cell_index"] = idx
         obj["meshset_name"] = meshset_name
         obj["grid_coord"] = (grid_x, grid_y)
@@ -840,10 +761,11 @@ def _build_meshgrid_display(model_collection: bpy.types.Collection) -> bpy.types
             obj.active_material = _get_grid_fill_material()
 
         grid_collection.objects.link(obj)
+        obj.hide_render=True
 
         if mesh_obj:
             obj.hide_viewport = mesh_obj.hide_viewport
-            obj.hide_render = mesh_obj.hide_render
+    grid_collection.hide_render=True
 
     return grid_collection
 
@@ -925,7 +847,8 @@ def _set_meshgrid_rotation(_self, value: float) -> None:
 
 
 def _get_show_meshgrid(_self) -> bool:
-    cols = _iter_vis_grid_collections()
+    model=_active_or_first_bmg_model()
+    cols=[c for c in model.children if c.name.endswith('_GridVis')] if model else []
     if not cols:
         return False
     return any(not col.hide_viewport for col in cols)
@@ -975,14 +898,18 @@ def _set_meshgrid_center_pivoted(_self, value: bool) -> None:
 
 
 def _set_show_meshgrid(_self, value: bool) -> None:
-    for model in _iter_bmg_models():
+    for model in [_active_or_first_bmg_model()]:
+        if model is None:continue
         if value:
             _build_meshgrid_display(model)
         for child in model.children:
             if child.name.endswith("_GridVis"):
                 child.hide_viewport = not value
-                child.hide_render = not value
+                child.hide_render = True
     _tag_viewports()
+
+
+_rotation_cache={}
 
 
 def _sync_meshgrid_rotation_controller(_depsgraph):
@@ -990,17 +917,13 @@ def _sync_meshgrid_rotation_controller(_depsgraph):
         return
 
     for model in _iter_bmg_models():
-        blob = _get_meshgrid_blob(model)
-        if blob is None:
-            continue
-
-        # Rotation controller is no longer used for grid parenting; remove stale empties.
+        signature=(model.get(MESHGRID_BLOB_KEY),len(model.all_objects))
+        if _rotation_cache.get(model.as_pointer())==signature:continue
+        from sr_impex.blender.building_placement import GRID,ensure,_BUSY
+        if model.as_pointer() in _BUSY:continue
+        _rotation_cache[model.as_pointer()]=signature
+        ensure(model,importing=not any(o.get(GRID) for o in model.objects))
         _remove_rotation_controller(model)
-        blob_degrees = _safe_float(blob.get("grid_rotation", blob.get("orientation", 0.0)), 0.0)
-
-        targets = list(_iter_rotation_targets(model))
-        if any(abs(float(target.get('_bmg_display_yaw', 0.0)) - blob_degrees) > 1e-6 for target in targets):
-            _apply_rotation_to_targets(model, blob_degrees)
 
 class BMG_OT_SwitchMeshState(Operator):
     """Switch the visible state of a MeshSet"""
@@ -1090,9 +1013,11 @@ class BMG_OT_SwitchAllMeshSetsState(Operator):
 
     def execute(self, context):
         count = 0
-        stop_damage_preview(context)
+        model=_active_or_first_bmg_model()
+        if model is None:return {'CANCELLED'}
+        stop_damage_preview(context,model)
         # Find all DRSModel collections first, then look for MeshSetGrid children
-        for col in bpy.data.collections:
+        for col in [model]:
             if col.name.startswith("DRSModel_"):
                 # Look for MeshSetGrid in children
                 for child in col.children:
@@ -1108,7 +1033,7 @@ class BMG_OT_SwitchAllMeshSetsState(Operator):
             return {'CANCELLED'}
 
         # Update viewport
-        for area in context.screen.areas:
+        for area in context.screen.areas if context.screen else []:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
 
@@ -1238,88 +1163,6 @@ class BMG_OT_RemoveMeshGridForActiveModel(Operator):
         return {'FINISHED'}
 
 
-class BMG_PT_MeshStateEditor(Panel):
-    """Panel for controlling BMG building mesh states"""
-    bl_label = "BMG State Editor"
-    bl_idname = "BMG_PT_mesh_state_editor"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'BMG Editor'
-
-    @classmethod
-    def poll(cls, _context):
-        """Only show panel if a BMG model is present"""
-        for col in bpy.data.collections:
-            if col.name.startswith("DRSModel_") and ('sr_impex_meshgrid_blob' in col or col.get('_sr_format')=='BMG'):
-                return True
-        return False
-
-    def draw(self, context):
-        layout = self.layout
-        active_model = _find_active_drs_model_collection(context)
-        has_active_model = bool(active_model and active_model.name.startswith("DRSModel_"))
-        active_blob = _get_meshgrid_blob(active_model) if has_active_model else None
-        has_grid = active_blob is not None
-
-        # Mesh grid controls
-        grid_box = layout.box()
-        grid_box.label(text="Mesh Grid", icon='SNAP_INCREMENT')
-        grid_box.prop(context.window_manager, "bmg_show_meshgrid", text="Show Mesh Grid")
-
-        if has_active_model:
-            row = grid_box.row(align=True)
-            row.operator("bmg.create_meshgrid_active_model", text="Create Grid", icon='ADD')
-            row.operator("bmg.remove_meshgrid_active_model", text="Remove Grid", icon='TRASH')
-        else:
-            grid_box.label(text="Select a DRSModel_* collection", icon='INFO')
-
-        rot_row = grid_box.row()
-        rot_row.enabled = has_grid
-        rot_row.prop(
-            context.window_manager,
-            "bmg_meshgrid_rotation",
-            text="Rotation",
-            slider=True,
-        )
-
-        pivot_row = grid_box.row()
-        pivot_row.enabled = has_grid
-        pivot_row.prop(
-            context.window_manager,
-            "bmg_meshgrid_center_pivoted",
-            text="Center Pivot At Origin (0,0,0)",
-        )
-        if not has_grid:
-            grid_box.label(text="No mesh grid found for active model", icon='ERROR')
-
-        # Visibility toggles
-        vis_box = layout.box()
-        vis_box.label(text="Visibility", icon='HIDE_OFF')
-        vis_box.prop(context.window_manager, "bmg_show_collision_shapes", text="Show Collision Shapes")
-        vis_box.prop(context.window_manager, "bmg_show_slocators", text="Show SLocators")
-
-        # All MeshSets section
-        box = layout.box()
-        box.label(text="All MeshSets in Scene", icon='WORLD')
-
-        col = box.column(align=True)
-        col.label(text="Switch All States:")
-
-        op = col.operator("bmg.switch_all_meshsets_state", text="Show undamaged", icon='MESH_CUBE')
-        op.state = 'S0'
-
-        op = col.operator("bmg.switch_all_meshsets_state", text="Show damaged", icon='MOD_EXPLODE')
-        op.state = 'S2'
-
-        op = col.operator("bmg.switch_all_meshsets_state", text="Show damaged + Debris (should look undamaged)", icon='PHYSICS')
-        op.state = 'S2_with_debris'
-
-        op = col.operator("bmg.switch_all_meshsets_state", text="Show Debris", icon='PARTICLE_DATA')
-        op.state = 'S3_destroyed'
-
-        col.separator()
-        op = col.operator("bmg.switch_all_meshsets_state", text="Show All Stages", icon='PRESET')
-        op.state = 'all_states'
 
 
 # Registration
@@ -1328,16 +1171,16 @@ classes = (
     BMG_OT_SwitchAllMeshSetsState,
     BMG_OT_CreateMeshGridForActiveModel,
     BMG_OT_RemoveMeshGridForActiveModel,
-    BMG_PT_MeshStateEditor,
 )
 
 
 def register():
+    _rotation_cache.clear()
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.bmg_show_meshgrid = BoolProperty(
         name="Show Mesh Grid",
-        description="Toggle visibility of MeshSetGrid cells for all BMG models",
+        description="Show the selected building's grid as an editor-only ground overlay",
         get=_get_show_meshgrid,
         set=_set_show_meshgrid,
     )
@@ -1361,23 +1204,22 @@ def register():
     )
     bpy.types.WindowManager.bmg_show_collision_shapes = BoolProperty(
         name="Show Collision Shapes",
-        description="Toggle visibility of CollisionShapes_Collection in all BMG models",
+        description="Show collision shapes belonging to the selected building",
         get=_get_show_collision_shapes,
         set=_set_show_collision_shapes,
     )
     bpy.types.WindowManager.bmg_show_slocators = BoolProperty(
         name="Show SLocators",
-        description="Toggle visibility of SLocators_Collection in all BMG models",
+        description="Show locator helpers belonging to the selected building",
         get=_get_show_slocators,
         set=_set_show_slocators,
     )
-    if _sync_grid_cell_mesh_visibility not in bpy.app.handlers.depsgraph_update_post:
-        bpy.app.handlers.depsgraph_update_post.append(_sync_grid_cell_mesh_visibility)
     if _sync_meshgrid_rotation_controller not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_sync_meshgrid_rotation_controller)
 
 
 def unregister():
+    _rotation_cache.clear()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     del bpy.types.WindowManager.bmg_show_meshgrid

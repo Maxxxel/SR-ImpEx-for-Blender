@@ -108,7 +108,7 @@ class BMG(BaseContainer):
         (self.magic, self.number_of_models, self.node_information_offset,
          self.node_hierarchy_offset, self.node_count) = unpack("<i4I", reader.read(20))
         table, hierarchy = self.node_information_offset, self.node_hierarchy_offset
-        if (self.magic != -981667554 or self.node_count < 1 or table < 20
+        if (self.magic != -981667554 or self.chunk_file_version != 1 or self.node_count < 1 or table < 20
                 or table + 32 * self.node_count > len(source) or not 20 <= hierarchy < len(source)):
             raise ValueError("Invalid BMG container header")
         reader.seek(table)
@@ -262,7 +262,7 @@ class BMS(BaseContainer):
             self.node_count,
         ) = unpack("iiiii", reader.read(20))
 
-        if (self.magic != -981667554 or self.node_count < 1
+        if (self.magic != -981667554 or self.chunk_file_version != 1 or self.node_count < 1
                 or self.node_information_offset < 20
                 or self.node_information_offset + 32 * self.node_count > len(self._source_bytes)
                 or not 20 <= self.node_hierarchy_offset < len(self._source_bytes)):

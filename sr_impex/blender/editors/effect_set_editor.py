@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 import json
+import hashlib
 import zlib
 import time
 from os.path import dirname, realpath
@@ -147,7 +148,7 @@ def _find_armature(col: bpy.types.Collection) -> Optional[bpy.types.Object]:
     def visit(c: bpy.types.Collection) -> Optional[bpy.types.Object]:
         fallback_ctrl = None
         for o in c.objects:
-            if o.type == "ARMATURE":
+            if o.type == "ARMATURE" and not o.get('_sr_bmg_pose_instance'):
                 # Prefer the deform rig
                 if "Control_Rig" in o.name:
                     return o
@@ -193,7 +194,8 @@ class EffVariantPG(bpy.types.PropertyGroup):
 
 
 class EffKeyframePG(bpy.types.PropertyGroup):
-    time: FloatProperty(name="Time (0..1)", default=0.0, min=0.0, max=1.0, precision=3)  # type: ignore
+    time: FloatProperty(name="Time (0..1)", default=0.0, min=0.0, max=1.0, precision=3,
+        description="Fraction of the whole selected Action, including its stored end padding; 0 is the start, 1 is the end")  # type: ignore
     key_type: EnumProperty(
         name="Type",
         items=[
@@ -267,7 +269,7 @@ def _effect_action_changed(self, context):
 
 class EffEntryPG(bpy.types.PropertyGroup):
     action: EnumProperty(name="Action", items=_actions_enum, update=_effect_action_changed)  # type: ignore
-    raw_ska: StringProperty(default="", options={"HIDDEN"})  # type: ignore
+    raw_ska: StringProperty(name='Stored Clip',default="", options={"HIDDEN"},description='Original SKA filename; retained even when this clip is not loaded as a Blender Action')  # type: ignore
     keyframes: CollectionProperty(type=EffKeyframePG)  # type: ignore
     active_keyframe: IntProperty(default=0)  # type: ignore
 
@@ -275,10 +277,16 @@ class EffEntryPG(bpy.types.PropertyGroup):
         ska = self.raw_ska or _norm_ska_name(self.action if self.action and self.action != "NONE" else "")
         return {"action": ska, "keyframes": [k.to_dict() for k in self.keyframes]}
 
-    def from_dict(self, d: dict):
+    def from_dict(self, d: dict, model=None):
         ska = d.get("action", "") or ""
         # Try to resolve to an existing Action
-        act = resolve_action_from_blob_name(ska)
+        if model is not None:
+            from sr_impex.utilities.helpers import _resolve_action_from_blob_name
+            act=_resolve_action_from_blob_name(model,ska,strict=True)
+            if not act:
+                exact=[a.name for a in bpy.data.actions if _norm_ska_name(a.get('raw_name','')).casefold()==_norm_ska_name(ska).casefold() and ska]
+                if len(exact)==1:act=exact[0]
+        else:act = resolve_action_from_blob_name(ska)
         self.action = act if act else "NONE"
         # Preserve the imported reference; only a later user selection retargets it.
         self.raw_ska = ska
@@ -290,6 +298,11 @@ class EffEntryPG(bpy.types.PropertyGroup):
 
 
 class EffState(bpy.types.PropertyGroup):
+    saved_edit_signature:StringProperty(default='',options={'HIDDEN','SKIP_SAVE'})
+    source_signature:StringProperty(default='',options={'HIDDEN','SKIP_SAVE'})
+    source_changed:BoolProperty(default=False,options={'HIDDEN','SKIP_SAVE'})
+    show_game_settings: BoolProperty(name='Game Playback',default=False,options={'SKIP_SAVE'},
+        description='Sound distance and interruption settings saved for the game; Blender does not simulate gameplay interruptions')
     model_key: StringProperty(default='',options={'HIDDEN'})  # type: ignore
     items: CollectionProperty(type=EffEntryPG)  # type: ignore
     active_index: IntProperty(default=0)  # type: ignore
@@ -308,6 +321,15 @@ def _state() -> EffState:
     return bpy.context.window_manager.drs_effect_state
 
 
+def _model_key(model):
+    return str(model.session_uid)
+
+
+def _source_signature(model):
+    raw=model.get(EFFECT_BLOB_KEY,'')
+    return hashlib.sha1((raw if isinstance(raw,str) else str(raw)).encode('utf8')).hexdigest()
+
+
 # -----------------------
 # Blob <-> State
 # -----------------------
@@ -315,10 +337,13 @@ def _state() -> EffState:
 def _blob_to_state(st: EffState, col: bpy.types.Collection):
     b = _read_blob(col)
     st.items.clear()
+    st.active_index=0
     for ed in (b.get("effects") or []):
         it = st.items.add()
-        it.from_dict(ed)
-    st.model_key=str(col.as_pointer())
+        it.from_dict(ed,col)
+    st.model_key=_model_key(col)
+    st.source_signature=_source_signature(col);st.source_changed=False
+    st.saved_edit_signature=_edit_signature(_state_to_blob(st))
 
 
 def _state_to_blob(st: EffState) -> Dict:
@@ -329,6 +354,49 @@ def _state_to_blob(st: EffState) -> Dict:
 
 
 _model_drafts={}
+
+
+def _edit_signature(blob):
+    return hashlib.sha256(json.dumps({'effects':blob.get('effects',[])},sort_keys=True).encode('utf8')).hexdigest()
+
+
+def pending_export_changes(model):
+    if not hasattr(bpy.context.window_manager,'drs_effect_state'):return False
+    state=_state();key=_model_key(model)
+    if state.model_key==key:
+        return state.source_changed or state.source_signature!=_source_signature(model) or _edit_signature(_state_to_blob(state))!=state.saved_edit_signature
+    draft=_model_drafts.get(key)
+    return bool(draft and (_edit_signature(draft)!=draft.get('saved_edit_signature') or
+                draft.get('source_signature')!=_source_signature(model)))
+
+
+def _draft_from_state(state):
+    value=_state_to_blob(state)
+    value['selection']={'entry':state.active_index,'events':[{'event':entry.active_keyframe,
+        'resources':[key.active_variant for key in entry.keyframes]} for entry in state.items]}
+    value['source_signature']=state.source_signature
+    value['saved_edit_signature']=state.saved_edit_signature
+    return value
+
+
+def _restore_draft(state,draft,model=None):
+    state.items.clear()
+    for data in draft['effects']:state.items.add().from_dict(data,model)
+    selected=draft.get('selection',{})
+    state.active_index=max(0,min(selected.get('entry',0),len(state.items)-1))
+    state.source_signature=draft.get('source_signature',state.source_signature)
+    state.saved_edit_signature=draft.get('saved_edit_signature','')
+    for entry,ui in zip(state.items,selected.get('events',[])):
+        entry.active_keyframe=max(0,min(ui.get('event',0),len(entry.keyframes)-1))
+        for key,index in zip(entry.keyframes,ui.get('resources',[])):
+            key.active_variant=max(0,min(index,len(key.variants)-1))
+
+
+@bpy.app.handlers.persistent
+def _clear_effect_drafts(_dummy):
+    _model_drafts.clear();_disarm_live_preview()
+    if hasattr(bpy.context.window_manager,'drs_effect_state'):
+        _state().model_key='';_state().source_changed=False
 
 # One explicit preview build arms live editing for that scene/model. Changes
 # are coalesced outside RNA callbacks/draw/frame handlers; no asset IO per frame.
@@ -363,7 +431,7 @@ def _preview_signature(context,model,state):
     return json.dumps([data,entry.action if entry else None,
         [list(action.frame_range),clip_frame_range(action),action.get('original_fps'),action.get('repeat')] if action else [context.scene.frame_start,context.scene.frame_end],
         state.preview_audio,state.preview_seed,_variant_override(state,entry),
-        _locator_preview_blob(model),context.scene.render.fps,context.scene.render.fps_base],sort_keys=True)
+        _locator_preview_blob(model),model.get('_sr_model_size',1.),context.scene.render.fps,context.scene.render.fps_base],sort_keys=True)
 
 
 def _arm_live_preview(context,model,source='EFFECT'):
@@ -388,7 +456,7 @@ def _build_editor_preview(context,model):
 
 
 def _locator_action(model):
-    rig=next((o for o in model.all_objects if o.type=='ARMATURE' and 'Control_Rig' not in o.name),None)
+    rig=next((o for o in model.all_objects if o.type=='ARMATURE' and 'Control_Rig' not in o.name and not o.get('_sr_bmg_pose_instance')),None)
     return rig.animation_data.action if rig and rig.animation_data else None
 
 
@@ -404,9 +472,9 @@ def _refresh_live_preview(now=None):
     if bpy.app.is_job_running('RENDER') or context.mode!='OBJECT':return .2
     try:
         model=_active_drs_collection(context);state=_state()
-        if not model or not state.preview_live:return .2
+        if not model or not state.preview_live or not getattr(model,'sr_fx_visible',True):return .2
         target=(context.scene.as_pointer(),model.as_pointer())
-        if target!=_live_target or (_live_source=='EFFECT' and state.model_key!=str(model.as_pointer())):return .2
+        if target!=_live_target or (_live_source=='EFFECT' and state.model_key!=_model_key(model)):return .2
         signature=_preview_signature(context,model,state)
         if signature==_live_signature:
             _live_pending=None;return .2
@@ -441,14 +509,16 @@ def _sync_selected_model():
         stop_changed_model_audio(bpy.context)
         model=_active_drs_collection(bpy.context)
         if model:
-            state=_state();key=str(model.as_pointer())
+            state=_state();key=_model_key(model)
             if state.model_key!=key:
-                if state.model_key:_model_drafts[state.model_key]=_state_to_blob(state)
+                live={_model_key(item) for item in bpy.data.collections}
+                for stale in set(_model_drafts)-live:_model_drafts.pop(stale,None)
+                if state.model_key in live:_model_drafts[state.model_key]=_draft_from_state(state)
                 draft=_model_drafts.get(key)
                 _blob_to_state(state,model)
                 if draft is not None:
-                    state.items.clear()
-                    for data in draft['effects']:state.items.add().from_dict(data)
+                    _restore_draft(state,draft,model)
+                    state.source_changed=state.source_signature!=_source_signature(model)
     except (AttributeError,ReferenceError,RuntimeError):pass
     return .5
 
@@ -734,9 +804,11 @@ class DRS_UL_Effects(bpy.types.UIList):
     def draw_item(self, _ctx, layout, _data, item: 'EffEntryPG', _icon, _active, _flt):
         row = layout.row(align=True)
         label = _action_label_from_id(item.action)
-        row.label(text=label, icon="ACTION")
+        unloaded=not item.action or item.action=='NONE'
+        if unloaded and item.raw_ska:label=item.raw_ska.replace('\\','/').rsplit('/',1)[-1].removesuffix('.ska')
+        row.label(text=label, icon='FILE' if unloaded else 'ACTION')
         row.label(
-            text=f"{len(item.keyframes)} effect{'s' if len(item.keyframes) != 1 else ''}"
+            text=f"{len(item.keyframes)} event{'s' if len(item.keyframes) != 1 else ''}"
         )
 
 
@@ -759,8 +831,12 @@ class DRS_OT_Effect_Add(bpy.types.Operator):
     def execute(self, _ctx):
         st = _state()
         it = st.items.add()
-        it.action = "NONE"
-        it.raw_ska = ""
+        model=_active_drs_collection(_ctx)
+        from .animation_set_editor import _find_armature
+        rig=_find_armature(model) if model else None
+        action=rig.animation_data.action if rig and rig.animation_data else None
+        it.action = action.name if action else "NONE"
+        if not action:it.raw_ska = ""
         st.active_index = len(st.items) - 1
         return {"FINISHED"}
 
@@ -783,7 +859,7 @@ class DRS_OT_Effect_Remove(bpy.types.Operator):
 class DRS_OT_Keyframe_Add(bpy.types.Operator):
     bl_description = 'Add an event at a time within the selected animation'
     bl_idname = "drs.effect_key_add"
-    bl_label = "Add Keyframe"
+    bl_label = "Add Event"
     bl_options = {"INTERNAL"}
 
     def execute(self, _ctx):
@@ -806,7 +882,7 @@ class DRS_OT_Keyframe_Add(bpy.types.Operator):
 class DRS_OT_Keyframe_Remove(bpy.types.Operator):
     bl_description = 'Remove the selected event from this animation'
     bl_idname = "drs.effect_key_remove"
-    bl_label = "Remove Keyframe"
+    bl_label = "Remove Event"
     bl_options = {"INTERNAL"}
 
     def execute(self, _ctx):
@@ -819,6 +895,35 @@ class DRS_OT_Keyframe_Remove(bpy.types.Operator):
             it.keyframes.remove(i)
             it.active_keyframe = min(i, len(it.keyframes) - 1)
         return {"FINISHED"}
+
+
+class DRS_OT_EffectTimeFromPlayhead(bpy.types.Operator):
+    bl_idname='drs.effect_time_from_playhead'
+    bl_label='Use Playhead'
+    bl_description='Set event time from the current frame of this Action; includes its full clip range and stored end padding'
+    bl_options={'UNDO','INTERNAL'}
+
+    def execute(self,context):
+        from .animation_set_editor import _find_armature
+        from sr_impex.blender.animation_utils import clip_frame_range
+        st=_state();model=_active_drs_collection(context)
+        if model is None or not 0<=st.active_index<len(st.items):return {'CANCELLED'}
+        if st.model_key!=_model_key(model):
+            self.report({'WARNING'},'Wait for the selected model\'s effects to load')
+            return {'CANCELLED'}
+        entry=st.items[st.active_index];action=bpy.data.actions.get(entry.action)
+        rig=_find_armature(model)
+        if not action or not rig or not rig.animation_data or rig.animation_data.action!=action:
+            self.report({'WARNING'},'Play this Action in Animation Set Editor first')
+            return {'CANCELLED'}
+        if not 0<=entry.active_keyframe<len(entry.keyframes):return {'CANCELLED'}
+        first,last=clip_frame_range(action)
+        if last<=first:
+            self.report({'WARNING'},'The selected Action has no clip duration')
+            return {'CANCELLED'}
+        frame=context.scene.frame_current+context.scene.frame_subframe
+        entry.keyframes[entry.active_keyframe].time=max(0.,min(1.,(frame-first)/(last-first)))
+        return {'FINISHED'}
 
 
 class DRS_OT_Variant_Add(bpy.types.Operator):
@@ -874,10 +979,12 @@ class DRS_OT_Effect_Save(bpy.types.Operator):
         if not col:
             self.report({"ERROR"}, "Select a model mesh to edit its settings.")
             return {"CANCELLED"}
-        if _state().model_key and _state().model_key!=str(col.as_pointer()):
+        if _state().model_key and _state().model_key!=_model_key(col):
             self.report({'ERROR'},'Model selection changed; wait for the EffectSet panel to refresh')
             return {'CANCELLED'}
         _write_blob(col, _state_to_blob(_state()))
+        _state().source_signature=_source_signature(col);_state().source_changed=False
+        _state().saved_edit_signature=_edit_signature(_state_to_blob(_state()))
         return {"FINISHED"}
 
 
@@ -893,7 +1000,8 @@ class DRS_OT_Effect_Reload(bpy.types.Operator):
             self.report({"ERROR"}, "Select a model mesh to edit its settings.")
             return {"CANCELLED"}
         _blob_to_state(_state(), col)
-        _model_drafts.pop(str(col.as_pointer()),None)
+        if _state().model_key!=_model_key(col):_sync_selected_model()
+        _model_drafts.pop(_model_key(col),None)
         return {"FINISHED"}
 
 
@@ -982,23 +1090,9 @@ def _resource_enum(self, context):
 
 
 def _library(context):
-    global _asset_library, _asset_library_key
-    from sr_impex.utilities.effect_assets import EffectLibrary
-    from sr_impex.blender.asset_preferences import paths
-    game,effects=paths(context)
-    from pathlib import Path
-    if game and not Path(game).is_dir():raise ValueError('Skylords Reborn Folder does not exist: '+game)
-    if game and not (Path(game)/'base'/'pak').is_dir() and not (Path(game)/'Mods'/'Unpack').is_dir():
-        raise ValueError('Select the Skylords installation folder containing base/pak, rather than the pak folder itself')
-    if effects and not Path(effects).is_dir():raise ValueError('Effects Folder does not exist. Select its current location or leave it empty: '+effects)
-    key = (game, effects)
-    if key != _asset_library_key or _asset_library is None:
-        if not any(key):
-            raise ValueError('Set the Effects Folder or Skylords Reborn Folder in add-on preferences')
-        _asset_library = EffectLibrary(game, effects)
-        _asset_library_key = key
-    else:_asset_library.refresh()
-    return _asset_library
+    from sr_impex.blender.external_resources import library
+    return library(context)
+
 
 
 def _selected_variant():
@@ -1132,7 +1226,8 @@ class DRS_OT_Effect_BuildPreview(bpy.types.Operator):
             model=_active_drs_collection(context)
             state=_state()
             if not model:raise ValueError('Select a model')
-            if self.source=='EFFECT' and state.model_key and state.model_key!=str(model.as_pointer()):
+            model.sr_fx_visible=True
+            if self.source=='EFFECT' and state.model_key and state.model_key!=_model_key(model):
                 raise ValueError('Model selection changed; wait for the EffectSet panel to refresh')
             context.window.cursor_set('WAIT')
             _arm_live_preview(context,model,self.source)
@@ -1189,9 +1284,18 @@ def _draw_effectset_ui(layout, context):
         box = col_ui.box()
         box.label(text="Select a model mesh to edit its settings.", icon="INFO")
         return
-    if st.model_key!=str(model.as_pointer()):
-        col_ui.label(text='Loading this model\'s EffectSetâ€¦',icon='TIME')
+    if model.get('_sr_legacy_effectset_version') and not model.get(EFFECT_BLOB_KEY):
+        col_ui.label(text='Legacy effects are preserved; new entries replace them.',icon='INFO')
+    if st.model_key!=_model_key(model):
+        col_ui.label(text='Loading this model\'s EffectSet…',icon='TIME')
         return
+    if st.source_changed:
+        col_ui.label(text='Saved settings changed.',icon='INFO')
+        col_ui.label(text='Draft kept. Save applies it.')
+        col_ui.label(text='Reset loads saved settings.')
+    col_ui.prop(context.scene,'sr_ska_debug_view',
+                text='Debug View' if context.scene.sr_ska_debug_view else 'Artist View',
+                icon='CONSOLE' if context.scene.sr_ska_debug_view else 'BRUSH_DATA',toggle=True)
     if not st.items:
         col_ui.label(text='This model has no animation effect events.',icon='INFO')
         col_ui.operator('drs.effect_add',text='Add Animation Effects',icon='ADD')
@@ -1200,7 +1304,8 @@ def _draw_effectset_ui(layout, context):
         if any(r.get('class_id') in (6,8) and r.get('file','').lower().endswith('.fxb') for r in locators):
             row=col_ui.row(align=True)
             row.operator('drs.effect_build_preview',text='Update Preview',icon='FILE_REFRESH').source='EFFECT'
-            row.prop(st,'preview_audio')
+            from sr_impex.blender.effect_preview import draw_preview_switches
+            draw_preview_switches(col_ui,model)
         return
 
     # Header actions
@@ -1210,7 +1315,8 @@ def _draw_effectset_ui(layout, context):
     preview=col_ui.row(align=True)
     preview.operator('drs.effect_build_preview',text='Update Preview',icon='FILE_REFRESH').source='EFFECT'
     preview.operator('drs.effect_clear_preview',text='',icon='X')
-    preview.prop(st,'preview_audio')
+    from sr_impex.blender.effect_preview import draw_preview_switches
+    draw_preview_switches(col_ui,model)
     col_ui.prop(st,'preview_live')
     col_ui.prop(st,'preview_variant')
     if _live_target==(context.scene.as_pointer(),model.as_pointer()) and _live_status:
@@ -1231,21 +1337,24 @@ def _draw_effectset_ui(layout, context):
         box.use_property_split = True
         box.use_property_decorate = False
         box.prop(it, "action", text="Action")
+        if it.action=='NONE' and it.raw_ska:
+            reference=box.row();reference.enabled=False;reference.prop(it,'raw_ska',text='Stored Clip')
+            box.label(text='Clip not loaded; stored events are retained.',icon='INFO')
 
-        # Keyframes
+        # Timed events; SKA keyframes are edited in the animation tools.
         kbox = box.box()
         head = kbox.row(align=True)
-        head.label(text="Keyframes")
+        head.label(text="Events")
         head.operator("drs.effect_key_add", text="", icon="ADD")
         head.operator("drs.effect_key_remove", text="", icon="REMOVE")
 
         if len(it.keyframes) == 0:
-            kbox.label(text="No keyframes yet.", icon="INFO")
+            kbox.label(text="Add an event to this animation.", icon="INFO")
         else:
             # list + controls
             row = kbox.row(align=True)
             row.template_list(
-                "DRS_UL_EffectKeyframes", "", it, "keyframes", it, "active_keyframe", rows=5
+                "DRS_UL_EffectKeyframes", "", it, "keyframes", it, "active_keyframe", rows=min(4,max(1,len(it.keyframes)))
             )
             col_btns = row.column(align=True)
             col_btns.operator("drs.effect_key_move", text="", icon="TRIA_UP").direction = "UP"
@@ -1255,14 +1364,14 @@ def _draw_effectset_ui(layout, context):
             idx = max(0, min(it.active_keyframe, len(it.keyframes) - 1))
             k = it.keyframes[idx]
 
-            fld = kbox.box()
+            fld = kbox.column()
             fld.use_property_split = True
             fld.use_property_decorate = False
-            fld.prop(k, "time")
+            row=fld.row(align=True)
+            row.prop(k, "time")
+            row.operator('drs.effect_time_from_playhead',text='',icon='TIME')
             fld.prop(k, "key_type", text="Type")
             if k.key_type=='0':
-                fld.prop(k, "min_falloff")
-                fld.prop(k, "max_falloff")
                 fld.prop(k, "volume")
                 fld.prop(k, "pitch_min")
                 fld.prop(k, "pitch_max")
@@ -1270,15 +1379,23 @@ def _draw_effectset_ui(layout, context):
                 fld.prop(k, "offset", index=0, text="Fade Duration (s)")
             elif k.key_type in {'1','2'}:
                 fld.prop(k, "offset")
-            fld.prop(k, "interruptable")
-            fld.prop(k, "condition",text='Stored Condition (Export Only)')
+            game_header=fld.row();game_header.use_property_split=False
+            game_header.prop(st,'show_game_settings',text='Game Playback',
+                             icon='TRIA_DOWN' if st.show_game_settings else 'TRIA_RIGHT',emboss=False)
+            if st.show_game_settings:
+                game=fld.column(align=True)
+                if k.key_type=='0':
+                    game.prop(k,'min_falloff');game.prop(k,'max_falloff')
+                game.prop(k,'interruptable')
+            if context.scene.sr_ska_debug_view:
+                fld.prop(k,'condition',text='Stored Condition (Unused by Timeline)')
 
             vbox = kbox.box()
             head = vbox.row(align=True)
-            head.label(text="Variants")
+            head.label(text="Resources")
             head.operator("drs.effect_variant_add", text="", icon="ADD")
             head.operator("drs.effect_variant_remove", text="", icon="REMOVE")
-            vbox.template_list("DRS_UL_EffectVariants", "", k, "variants", k, "active_variant", rows=3)
+            vbox.template_list("DRS_UL_EffectVariants", "", k, "variants", k, "active_variant", rows=min(3,max(1,len(k.variants))))
             total=sum(v.weight for v in k.variants)
             if total<100:vbox.label(text=f'{100-total}% chance of silence / no FX',icon='INFO')
             elif total>100:vbox.label(text='Above 100%: later variants may be unreachable',icon='ERROR')
@@ -1286,10 +1403,10 @@ def _draw_effectset_ui(layout, context):
 
             if 0 <= k.active_variant < len(k.variants):
                 v = k.variants[k.active_variant]
-                det = vbox.box()
+                det = vbox.column()
                 det.use_property_split = True
                 det.use_property_decorate = False
-                det.prop(v, "file")
+                det.prop(v, "file",text='Resource')
                 tools = det.row(align=True)
                 tools.operator('drs.effect_selector', text='Effect Selector', icon='VIEWZOOM').target='EFFECT'
                 det.prop(v, "weight")
@@ -1325,6 +1442,7 @@ _classes = (
     DRS_OT_Effect_Remove,
     DRS_OT_Keyframe_Add,
     DRS_OT_Keyframe_Remove,
+    DRS_OT_EffectTimeFromPlayhead,
     DRS_OT_Keyframe_Move,
     DRS_OT_Variant_Add,
     DRS_OT_Variant_Remove,
@@ -1348,6 +1466,7 @@ def register():
     effect_preview.register()
     from sr_impex.blender import effect_selector
     effect_selector.register()
+    if _clear_effect_drafts not in bpy.app.handlers.load_post:bpy.app.handlers.load_post.append(_clear_effect_drafts)
     if not bpy.app.timers.is_registered(_sync_selected_model):
         bpy.app.timers.register(_sync_selected_model,first_interval=.1,persistent=True)
     if not bpy.app.timers.is_registered(_refresh_live_preview):
@@ -1358,6 +1477,7 @@ def unregister():
     effect_selector.unregister()
     from sr_impex.blender import effect_preview
     effect_preview.unregister()
+    if _clear_effect_drafts in bpy.app.handlers.load_post:bpy.app.handlers.load_post.remove(_clear_effect_drafts)
     if bpy.app.timers.is_registered(_sync_selected_model):bpy.app.timers.unregister(_sync_selected_model)
     if bpy.app.timers.is_registered(_refresh_live_preview):bpy.app.timers.unregister(_refresh_live_preview)
     _disarm_live_preview()

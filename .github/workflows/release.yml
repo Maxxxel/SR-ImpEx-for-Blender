@@ -1,68 +1,56 @@
-name: Create release
+name: Prepare release
 
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (must match the add-on version)
+        required: true
+        default: v4.0.0-rc.1
+      draft:
+        description: Keep the release as a draft for review
+        type: boolean
+        default: true
+      prerelease:
+        description: Mark as a prerelease
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-master
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          fetch-depth: 0
+          python-version: '3.12'
 
-      - name: Read add-on version
-        id: version
-        shell: bash
-        run: |
-          version="$(python -c 'import re; from pathlib import Path; text=Path("sr_impex/__init__.py").read_text(encoding="utf-8"); match=re.search(r'"'"'"version":\s*\((\d+),\s*(\d+),\s*(\d+)\)'"'"', text); print(".".join(match.groups())) if match is not None else (_ for _ in ()).throw(SystemExit("Version not found"))')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Release version: $version"
+      - name: Build package from the checked-out commit
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: python tools/build_release.py --version "${RELEASE_TAG#v}" --output-dir artifacts
 
-      - name: Check whether the version is already released
-        id: existing-release
-        shell: bash
+      - name: Verify package integrity
+        run: python -m zipfile -t artifacts/*.zip
+
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
         run: |
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release v$VERSION already exists; nothing to publish."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Python
-        if: steps.existing-release.outputs.exists == 'false'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
-
-      - name: Build release package
-        if: steps.existing-release.outputs.exists == 'false'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: git archive --format=zip --output="SR-ImpEx-for-Blender-$VERSION.zip" HEAD sr_impex
-
-      - name: Publish GitHub release
-        if: steps.existing-release.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          gh release create "v$VERSION" "SR-ImpEx-for-Blender-$VERSION.zip" \
-            --target "$GITHUB_SHA" \
-            --title "SR-ImpEx v$VERSION" \
-            --generate-notes
+          flags=()
+          if [[ "$DRAFT" == true ]]; then flags+=(--draft); fi
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" artifacts/*.zip artifacts/*.sha256 \
+            --target "$GITHUB_SHA" --title "SR-ImpEx $RELEASE_TAG" \
+            --notes-file RELEASE_NOTES.md "${flags[@]}"

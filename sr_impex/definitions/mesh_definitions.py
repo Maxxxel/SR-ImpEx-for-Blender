@@ -422,9 +422,11 @@ class Materials:
     materials: List["Material"] = field(
         default_factory=lambda: [Material(index) for index in range(12)]
     )
+    data_offset: int = field(default=-1, init=False, repr=False)
 
     def read(self, file: BinaryIO) -> "Materials":
         self.length = unpack("i", file.read(4))[0]
+        self.data_offset = file.tell()
         self.materials = [Material().read(file) for _ in range(self.length)]
         return self
 
@@ -604,7 +606,7 @@ class BattleforgeMesh:
     bounding_box_upper_right_corner: Vector3 = field(default_factory=Vector3)
     material_id: int = 0
     material_parameters: int = 0
-    material_stuff: int = 0
+    material_stuff: int = -1
     bool_parameter: int = 0
     textures: Textures = field(default_factory=Textures)
     refraction: Refraction = field(default_factory=Refraction)
@@ -799,7 +801,7 @@ class CDspMeshFile:
     some_points: List[Vector4] = field(
         default_factory=lambda: [
             Vector4(0, 0, 0, 1),
-            Vector4(1, 1, 0, 1),
+            Vector4(1, 0, 0, 1),
             Vector4(0, 0, 1, 1),
         ]
     )

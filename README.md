@@ -1,124 +1,77 @@
 <p align="center">
-  <img src="/sr_impex/docs/assets/images/favicon.png" alt="Favicon">
+  <img src="/sr_impex/docs/assets/images/favicon.png" alt="SR-ImpEx">
 </p>
 
-# BattleForge / Skylords Reborn Blender Add-on for 3D Model Import & Export
-SR-ImpEx is a Blender add-on for importing and exporting BattleForge and Skylords Reborn 3D models, animations, skeletons, materials, and collision data in .drs, .bmg, and .ska formats.
+# SR-ImpEx for Blender
 
----
+Create and edit BattleForge / Skylords Reborn models in Blender. Import and export
+DRS models, SKA animations, BMG buildings and BMS mesh states.
 
-## 🚀 Installation
+## V4 release candidate
 
-Follow these steps to install the add-on into Blender:
+V4 is being prepared as a release candidate. Until it is published, the latest
+public release remains V3.9.2. The Offline Forge integration is deferred.
 
-1. Download the latest release (`Battleforge_Blender_*.zip`) from the [Releases](https://github.com/Maxxxel/SR-ImpEx-for-Blender/releases) section.
-2. Open Blender.
-3. Navigate to `Edit > Preferences > Add-ons`.
-4. Click on the `Install...` button.
-5. Select the downloaded `.zip` file and click `Install Add-on`.
-6. Ensure that the checkbox next to **Battleforge Model Importer/Exporter** is enabled.
+- Material Editor with material-specific textures, flags and parameters.
+- Animated flow, wind, refraction and environment previews, with a render setup
+  added directly to your model.
+- Animation Set, Locator and Effect Set editors with visual and audio previews.
+- Building states, damage and debris tools, destruction XML editing, and
+  export packages for modified external resources.
+- Model setup, model scaling and export validation.
 
----
+The native Map Editor remains the final check for effects that Blender cannot
+reproduce exactly. See each artist guide for its preview limits.
 
-## 📖 Usage
+## Installation
 
-### Importing Models
+Use Blender **4.5 LTS or 5.0** on Windows. The included DDS and audio conversion
+tools are Windows executables.
 
-1. Open Blender.
-2. Go to `File > Import`.
-3. Choose the **Battleforge (.drs/.bmg)** file type.
-4. Select your desired model file to import.
+1. Download the **SR-ImpEx-for-Blender-*.zip** asset from
+   [GitHub Releases](https://github.com/Maxxxel/SR-ImpEx-for-Blender/releases).
+   Use the add-on ZIP, rather than GitHub's automatic source archive.
+2. In Blender, open **Edit > Preferences > Add-ons**.
+3. Open the menu at the top right and choose **Install from Disk**.
+4. Select the ZIP and enable **SR-ImpEx**. Restart Blender when replacing an older version.
+5. Set your Skylords Reborn installation folder in the add-on preferences for
+   game textures, effects and audio.
 
-### Exporting Models
+## Create or edit a model
 
-1. **Open Blender**  
-   Launch Blender as you normally would.
+1. Import an existing model through **File > Import > Battleforge Model**, or
+   use **DRS Editor > Model Setup** for your own mesh.
+2. Select a mesh. In **Material Editor**, create a DRS material and load its textures.
+3. Add a collision shape if the object should block units.
+4. Export through **File > Export > BattleForge Model (.drs)**. Buildings and
+   animations have their own entries in the same export menu.
 
-2. **Import Battleforge Scene**  
-   - Go to File > Import > New Battleforge Scene (no file selection needed).
+Follow the [Object Guide](https://maxxxel.github.io/SR-ImpEx-for-Blender/plugin/object_creation_guide/)
+for GameOrientation, materials, collisions and export. The
+[artist guides](https://maxxxel.github.io/SR-ImpEx-for-Blender/)
+also cover units, buildings, animations and effects.
 
-3. **Choose Model Type & Collision**  
-   - In the import panel, select:
-     - **Model Type**: Static or Animated  
-     - **Collision**: Box, Sphere, or Cylinder if required
+## Development and packaging
 
-4. **Create New Battleforge Scene**  
-   - Click the **New Battleforge Scene** button.  
-   - Blender generates the required `DRSModel_*` collection hierarchy.
+Build the installable ZIP from a committed revision:
 
-5. **Organize Collections**  
-   - (Optional) Delete the original `Collection` hierarchy.  
-   - Work within the Battleforge collections.
+```console
+python tools/build_release.py
+```
 
-6. **Rename Your Model Collection**  
-   - In the Outliner, rename `DRSModel_object_CHANGENAME` to your model name.
+The package includes the add-on and applicable license notices. Local experiments,
+research documents, obsolete asset libraries and the Offline Forge integration
+are excluded. Artist guides are published separately on GitHub Pages.
 
-7. **Add Meshes**  
-   - Create/import meshes and move them into `Meshes_Collection`.
+The **Prepare release** GitHub Actions workflow creates a draft prerelease by
+default. A push to master does not publish a release automatically.
 
-8. **Assign Materials**  
-   - Switch to the Shading workspace.  
-   - Open the Asset Browser and under Battleforge Asset Lib, drag-and-drop:
-     - **ColNorPar** for Color, Normal, Parameter maps  
-     - **ColNorParRef** to include Refraction map  
-   - Ensure all wanted texture nodes feed into the **DRS Material** node.
+Report bugs through [GitHub Issues](https://github.com/Maxxxel/SR-ImpEx-for-Blender/issues),
+including your Blender version and the import or export error.
 
-9. **Generate Collision Shapes (optional)**  
-   - Add a primitive (Box/Sphere/Cylinder), scale/position around your mesh, and put it inside the right sub-collection.
+## License
 
-10. **Export to .drs**  
-    - Select your model collection.  
-    - Go to File > Export > Battleforge (.drs).  
-    - Verify File Name and options:
-      - Apply Transform (default)
-      - Split Mesh by UV Islands (default)
-      - Flip Normals (default): Sometimes your model appears to be inside-out, change this optio to fix it
-      - Keep Debug Collection
-      - Model Type: static/animated with/without collision
-    - Click **Export DRS**.
-
-## 🎯 Supported Features
-
-### ✅ Supported Features
-
-- **DRS/BMG import**: Meshes, materials (color/normal/parameter/refraction), collision shapes, armatures/skins, animations; building mesh-grid states for BMG assets.
-- **DRS export**: Static and animated models with collision, UV island splitting, transform application, debug collection retention.
-- **SKA animation export/import**: Create or edit SKA clips, map actions to abilities and animation types.
-- **Material helpers**: DRS shader node group, texture suffix conventions (`_col`, `_nor`, `_par`, `_flu`), parameter/flow controls, alpha/decal toggles.
-- **Collision + OBB tools**: Generate and visualize OBB trees, manage collision shape collections.
-- **Data editors (View 3D > Sidebar > DRS Editor unless noted)**:
-   - Animation Set Editor: map Blender actions to DRS animation types/abilities, manage ability metadata and visibility jobs.
-   - Effect Set Editor: edit EffectSet blobs (animations, variants, sounds) stored on `DRSModel_*` collections.
-   - Locator Editor: manage `CDrwLocatorList` entries (bone-local/world locators) with per-locator transforms and IDs.
-   - Material Flow / Flags Editor: drive DRS shader inputs (flow speed/scale, alpha/decal flags, normal/parameter/refraction toggles).
-   - OBB Debug Tools: build and depth-filter OBBTree visualizations under `Debug_Collection`.
-   - BMG State Editor (View 3D > Sidebar > BMG Editor): toggle building states (`S0`, `S2`, debris, destroyed) and collision visibility.
-
----
-
-## 🎥 Showcase
-
-Demonstration of the Battleforge Model Importer for Blender in action:
-
-![Demo](https://i.gyazo.com/e1df80810269e2bb3544f27e174dcf93.gif)
-
----
-
-## 🔜 Roadmap (Current Focus)
-
-- Bug fixing and stability for import/export and editor panels.
-
----
-
-## ⚠️ Compatibility & Support
-
-- Compatible with Blender `4.x`; `3.x` may work but is not a primary target.
-
-Encountering issues or have suggestions?  
-Please report them by opening an issue on the [GitHub repository](./issues).
-
----
-
-## 📜 License
-
-This project uses a custom license: non-commercial use only, no modifications without consent, and redistribution of unmodified copies must keep notices intact. Format rights and game assets remain with their respective owners; see the `license` file for full terms.
+See [license](license) for the current project terms and the notices distributed
+with third-party components. The project license and bundled dependency/asset
+permissions still require review before a public V4 release. The updater carries
+its own GPL-2.0-or-later notices; those are included in the add-on package.

@@ -1,95 +1,149 @@
-# Advanced Shading Guide
+# Shading Recipes
 
-For the current Blender 5 material system, use the [Artist Material Workflow](material_artist_workflow.md). This page is a practical overview; this guide covers extra painting and shading tasks and preview limits.
+For ordinary solid surfaces, start with the [Default Material Guide](material_artist_workflow.md).
+These recipes cover cutouts, smooth transparency, flowing surfaces and reflections.
 
-## 1. Start with the DRS material layout
+Select a mesh and open **DRS Editor → Material Editor**. Use **Artist View**.
+Keep an imported model's material type unless you intend to change its appearance.
 
-Select the render mesh and open **DRS Editor > Material Editor**. Choose **Create / Upgrade DRS Material** when needed. An upgrade creates a new material; keep the previous version until you have checked the result. Choose the appropriate engine material handler and assign its textures and parameters. An arbitrary Blender node graph is not baked into a game shader.
+## Cut-out leaves, fences and fabric
 
-## 2. Texture suffixes and channels
+1. Use **Default** and assign the ColorMap.
+2. Put the cutout mask in **ColorMap alpha**: white is visible; black is a hole.
+3. Enable **Material Flags → EnableAlphaTest**.
+4. Inspect the edges, export a copy and check it in the Map Editor.
 
-For inspected Default variants, the parameter map uses **R smoothness, G metalness, B flow mask or reflection input depending on the shader variant, and A emissivity**. The same texture identifier has other meanings in legacy specular handlers, so use the selected material type rather than guessing from a filename. Color-map opacity is separate from parameter-map alpha.
+Alpha Test makes a visible-or-invisible cutout. Use the next recipe for a soft fade.
+Default's **ParamMap alpha controls emissivity**, so do not put the cutout mask there.
 
-When using separate artist maps, the current packer converts roughness to `1 - roughness` for R, writes metalness to G, the flow/reflection input to B and emissivity to A. Use matching dimensions; missing separate maps fall back to the packed map or zero.
+## A simple surface with smooth transparency
 
-## 3. Material flags: supported controls versus unknowns
+1. Choose **SimpleTextured**.
+2. Assign its Texture with an opacity gradient in the image alpha channel.
+3. Start with white **Color**, material **Alpha 1** and **UseVertexColor** off.
+4. Use white alpha for visible areas, black for invisible areas and gray for partial opacity.
+5. Lower material **Alpha** to fade the whole surface further.
 
-Flag labels depend on the material handler; a bit does not necessarily have a universal meaning. **Calculate Map Flags** or **Auto map flags** calculates the Default material's parameter and normal map bits from enabled images while retaining other bits. Preserve unknown imported flags unless you have a reason to change them. Review the resulting material in the game.
+Keep alpha when saving the texture. If overlapping surfaces look wrong, try
+**DisableDepthWrite** while keeping depth testing enabled, then test in the Map Editor.
 
-## 4. Normal maps
+Switching to SimpleTextured changes the material's features. It does not keep
+Default's normal/PAR lighting or FluidMap flow. For a flowing waterfall, use
+the recipe below first.
 
-Assign the normal image to its supported texture slot and enable the appropriate flag. Treat it as non-color data. The exporter calculates geometry tangents from the active UV layer; check UV seams and compare a fresh import.
+## Lava and other flowing surfaces
 
-## 5. Refraction and environment cubemaps
+1. Keep **Default** and assign its **FluidMap**.
+2. Assign the **ParamMap**; use its blue channel to mask where flow appears.
+3. Open **Flow — Speed and Direction** and enable **Custom Flow Settings**.
+4. Set **Minimum Speed** and **Maximum Speed**. Use matching values for steady movement.
+5. Adjust **Pattern Scale**, then press **Space** to play.
 
-Default refraction uses a refraction texture, color and scale. For the inspected shader, RG shifts a screen-color sample, B influences mip bias and alpha contributes the filtered background. The camera compositor reproduces part of this behavior; its B-channel blur, render ordering, lighting and edge behavior are incomplete. Viewport refraction is a separate approximation. Refraction does not automatically enable an environment-map flag. Validate this effect in the Map Editor.
+The body can stay still. Flow uses the timeline and continues across clip loops.
+Pause to hold it; scrub while paused to inspect a particular time.
 
-Environment map handling also varies by material; Blender's environment response is an approximation of the game's renderer. Test it with the intended game resources.
+Leaving Custom Flow Settings off uses the default movement. It does not disable flow.
 
-## 6. Flow animation
+[![Default material with FluidMap enabled and editable flow controls](../assets/images/guides/editors/material.png)](../assets/images/guides/editors/material.png)
 
-Assign a fluid map and parameter map, adjust the Default Flow controls, and play or scrub the timeline. Parameter-map B is the flow mask in the inspected flow shader. The preview uses recovered turbulence math and a deterministic animation sequence; game random history, texture format, shading coordinates and lighting can differ. **Write Flow** controls whether the named flow vectors are serialized, not whether the presence of a fluid map selects the game shader's flow path. Use the Custom Flow Settings controls to change movement.
+??? tip "Flow while rendering"
+    Render frames use timeline time. The same frame gives the same flow pattern.
+    A continuously playing viewport can look different after several animation loops.
 
-Flow uses the mesh's rest positions and advances while the timeline plays. Moving a bone should not drag the procedural fluid pattern through the surface; keeping the body still should not stop the flow. The plugin supplies the rest-position attribute automatically and upgrades older flow graphs when the timeline advances.
+## Reflections
 
-During playback, flow continues when the SKA animation loops. Pausing holds the fluid; pressing Space again resumes it. Changing clips or clip FPS does not restart its motion. Scrubbing while paused sets the fluid to that timeline time. Renders use timeline time too, so rendering the same frame gives the same fluid pattern. This can differ from the continuously running viewport after several clip loops.
+1. Enable **UseEnvironmentMap**.
+2. Assign an **EnvironmentMap**, or choose **Use Bundled Environment** when shown.
+3. Use **Render Setup → Add Render** and inspect the whole model in **Rendered** shading.
 
-The preview integrates flow at a fixed 60 updates per second. This is a repeatable Blender preview policy; the game's shared random state and rendering history can still produce a different pattern.
+The game's lighting and environment can differ. Check the final reflection in
+the intended map.
 
-## 7. Wind
+## Refraction and a soft-edged waterfall
 
-In Default **Material Parameters**, enable WindResponse and WindHeight.
-The preview modifier is managed automatically. Play the timeline to see the
-movement. The engine uses height along local game Y and a world-space wind
-displacement. The preview follows the default engine wind field; individual
-maps can supply different wind. Wind pauses while painting and resumes when leaving Texture Paint.
+For a waterfall that already flows, keep its **Default** material and FluidMap.
 
-## 8. Export and verification checklist
+1. Assign **RefractionParamMap**.
+2. Start with white **RefractionColor** and **RefractionScale 0**.
+3. Use neutral RG and black B in the refraction map for the first test.
+4. Increase its alpha near the soft edge to add the background there.
+5. Reduce the water contribution in that same area. Fade the ParamMap blue flow
+   mask and check that the ColorMap and glow do not leave a solid edge.
+6. Disable Alpha Test for this soft-edge test.
+7. Check the edge before adding subtle distortion with RefractionScale.
 
-- Use the correct active material and UV layer for each exported mesh. Confirm enabled images are present.
-- Export to a separate folder, then inspect the DRS and DDS files and any referenced resources.
-- Reimport the exported model into a fresh scene and compare the material and mesh.
-- Check animations, wind, flow, refraction, alpha edges and lighting in the Map Editor or game. Blender preview is not a pixel-match guarantee.
+Refraction-map alpha adds background; it does not automatically hide the water.
+Keep the rest of the material dark enough at the faded edge. Test the finished
+waterfall in the Map Editor.
 
-For supported and unresolved material families, raw records and texture conversion, see the [Artist Material Workflow](material_artist_workflow.md). For the complete model workflow, start with the [Artist Model Pipeline](model_artist_pipeline.md).
+??? info "Advanced: refraction texture channels"
+    For this Default refraction setup, **RG** controls the background distortion,
+    **B** contributes blur/mip bias, and **alpha** contributes filtered background.
 
+    The Blender camera preview reproduces part of this. The B-channel blur,
+    overlapping layers and viewport appearance still differ from the game.
+    For effects containing refraction meshes, **Update Preview → Add Render → F12**
+    gives the more complete supported preview. See the
+    [Effect Set Guide](advanced_effects_guide.md).
 
-## Soft transparency for a simple surface
+## Vertex-painted color
 
-For a simple transparent mesh, try **SimpleTextured**. Assign its Texture with
-a grayscale opacity gradient in the image alpha channel: white is visible,
-black is transparent, and gray gives partial visibility. Start with white
-Color, material Alpha **1**, and UseVertexColor disabled. Lower material
-Alpha for an additional fade across the whole surface. Use a texture format
-that retains alpha.
+For a **Textured** or **SimpleTextured** material, use **Create SR Vertex Colors**.
+Paint the resulting **SR Color0** attribute and keep the material's vertex-color
+flag enabled. Check the exported result in the Map Editor before relying on it
+for a new material setup.
 
-Alpha Test is a cutout operation and does not enable smooth transparency by
-itself. Do not put the opacity gradient in Default's ParamMap alpha; that
-channel controls emissivity.
+??? info "Other material types and preview limits"
+    The selector includes specialized effect, terrain and render-pass materials.
+    Do not switch an ordinary model to one of these just to enable a single
+    feature. Keep an imported material's type and edit its named slots.
 
-If transparent surfaces overlap incorrectly, try DisableDepthWrite while
-keeping depth testing enabled, and check the result in the Map Editor.
-Changing to SimpleTextured also changes the shader: it does not preserve
-Default's normal/PAR lighting or FluidMap flow. Test a flowing waterfall
-separately before replacing its existing material. This recipe is supported
-by engine/shader analysis; it has not been visually checked on every model.
+    | Material family | Current Blender workflow |
+    |---|---|
+    | Default | Use the Default Material Guide for its maps, flow, wind and supported surface parameters. |
+    | Textured / SimpleTextured | Edit their Texture, Color and supported flags. The Default PAR channel recipe does not apply. |
+    | DiffuseSpecular variants | Use their DiffuseMap and SpecularMap. The preview covers basic color/specular inputs, with approximate lighting. |
+    | Lava / Effect | Keep the source setup. Some base inputs are previewed; specialized procedural layers and shader behaviour are not fully reproduced. |
+    | Billboard / ParticleSystem / StatefulParticles / Trail | For particle motion and effect-controlled animation, use the FX preview. A material on a static mesh does not create an emitter. |
+    | Decal, cliff, terrain, sky and UI families | Basic routed textures may be visible; the game's projection, layering and scene passes are not recreated as a complete shader. |
+    | Remaining specialized handlers | Preserve the imported setup. A readable/exportable parameter is not proof of a matching visual preview. |
 
+    **Billboard:** its **Texture** alpha controls transparency. Enable
+    **UseAlphaMask** to multiply it by **MaskTexture** alpha. Mask colors do not
+    tint the result. On a mesh, these textures use its UVs; the FX preview
+    supplies the effect's camera-facing quad and separate mask coordinates.
 
-### Keep flow on a soft-edged waterfall
+    **Default distortion:** assign a **DistortionParamMap** with gradients in
+    its alpha channel. **DistortionMeshScale** moves the separate distortion
+    surface along its normals. Blender approximates the distortion with
+    refraction.
 
-If a waterfall already uses Default's FluidMap, keep that material for the
-first test. The game supports flow together with its refraction screen lookup.
-Start with **RefractionScale 0**, a white **RefractionColor**, and a refraction
-map with neutral RG and black B. This brings in the background without adding
-distortion or an extra blur bias.
+    **MonoColor** uses **Alpha** for opacity. In **VolumetricFog**, the red
+    channel of **DensityMap** varies the density. **DensityMapInfluence**
+    controls how much of that pattern is visible.
 
-For a soft bottom edge, reduce the water contribution while increasing the
-background contribution in the same area. Refraction-map alpha adds background;
-it does not automatically fade out the water. Use the ParamMap blue flow mask
-to fade flow locally, and make sure the underlying ColorMap and any glow or
-highlights do not leave a solid edge. Disable Alpha Test for this test.
+    **Export only** settings are saved and have no live preview. Default
+    **DepthWriteThreshold** is in Debug View and affects depth writes during
+    an engine fade. **Engine effect unverified** means the flag is registered
+    and its visual effect in the engine has yet to be established.
 
-A readable moving body with a fade near the bottom is a useful starting point.
-Only add subtle distortion after the edge works. Review the actual model in
-the Map Editor: this setup follows the engine shader, but a finished visual
-match depends on the model's existing textures and lighting.
+    Complete recipes and visual comparisons for every specialized material are
+    still outstanding. The supported basic preview is useful for editing; it
+    is not a replacement for the final engine check.
+
+## Before sharing
+
+1. Save painted images and your `.blend`.
+2. Export to a separate folder and review the log.
+3. Reimport the exported model and inspect its maps and transparency.
+4. Check the moving surface, reflections and edges in the Map Editor.
+
+??? info "When the Blender preview differs"
+    | Appearance | Next check |
+    |---|---|
+    | A slider has no effect | Its value may come from a texture. Edit that map instead. |
+    | A map does nothing | Check the selected material type, slot checkbox and feature flag. |
+    | Flow is static | Press Space; check FluidMap and the blue flow mask. |
+    | Soft transparency has hard edges | Disable Alpha Test and use a material setup supporting smooth transparency. |
+    | Refraction differs | Compare a camera render and the Map Editor; blur and layered distortion are incomplete in Blender. |
+    | Reflections or glow look different | Compare the intended game lighting and environment. |

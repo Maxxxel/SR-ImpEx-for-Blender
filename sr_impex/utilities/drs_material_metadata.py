@@ -28,6 +28,7 @@ def capture_metadata(mesh, flow_state, wind_state, refraction_state=None):
     return json.dumps({
         'version': 1,
         'material_id': mesh.material_id,
+        'material_stuff': mesh.material_stuff,
         'textures': [{'identifier': texture.identifier, 'name': texture.name}
                      for texture in mesh.textures.textures if texture.name],
         'materials': _encode(mesh.materials),
@@ -64,6 +65,7 @@ def restore_metadata(mesh, blob, flow_state, wind_state, refraction_state=None):
     # types can interpret identically named constant slots differently.
     if data.get('material_id') is not None and data['material_id'] != mesh.material_id:
         return False
+    mesh.material_stuff=int(data.get('material_stuff',mesh.material_stuff))
     materials = _decode(data['materials'], Materials)
     # The exporter has already applied artist wind edits to its default list.
     # Use these values only when the user changed the imported controls; this

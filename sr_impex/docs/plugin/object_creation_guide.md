@@ -10,6 +10,11 @@ Create and export **static or animated props**, such as rocks, gates and moving 
 2. Choose **File → Import → Battleforge Model (.drs/.bmg)** and open the `.drs`.
 3. Select the visible model mesh and make your changes.
 
+Disable **Clear Existing Content** in the import options to keep objects already
+in the file, including other scenes. **Animation Clips** loads the model's referenced animations.
+
+[![Model import options with animations, collision and advanced settings](../assets/images/guides/editors/import-model.png)](../assets/images/guides/editors/import-model.png)
+
 Continue at [step 3](#3-check-your-model). Skip Set Up Model.
 
 ### B. Make a model from scratch
@@ -35,7 +40,7 @@ Skip this step for an imported DRS.
 4. Enable **Collision Support** if your object needs collision; otherwise leave it off.
    Click **OK**.
 
-![Set up a static model from selected meshes](../assets/images/guides/static/setup.png)
+[![Set up a static model from selected meshes](../assets/images/guides/static/setup.png)](../assets/images/guides/static/setup.png)
 
 <span id="where-to-put-your-meshes"></span>
 
@@ -57,15 +62,31 @@ Skip this step for an imported DRS.
     Use the GameOrientation from the same model. Keep existing rigged meshes
     attached to their armature.
 
-![The model structure and GameOrientation](../assets/images/guides/static/structure.png)
+### Resize the whole model
+
+Select a model mesh and change **DRS Editor → Model Setup → Model Size**.
+`1` is the original size, `0.5` is half size and `2` is double size.
+This also works for animated DRS objects and units. No changes to keyframes
+or bone sizes are needed. Set it back to `1` to restore the original size.
+
+Export normally. The plugin includes appropriately sized animation files,
+even for clips you did not load into Blender. Collision shapes and attachment
+positions follow the model. External effect files keep their own size.
+Save the `.blend` to keep the editable size setting.
+
+For an entire BMG building, use **Building Editor → Grid & Helpers → Building Size**.
 
 <span id="4-model-the-object"></span>
 
 ## 3. Check your model
 
-- Use UV-mapped meshes with geometry modifiers applied. For animation, keep the **Armature** modifier.
+- Use UV-mapped meshes. Apply modeling modifiers such as Mirror and Subdivision
+  on an export copy; keep **Armature** and the plugin's wind preview modifier.
 - Use one DRS material per mesh. Separate multi-material meshes by material.
 - Check size and facing against an imported game object if you have one available.
+
+Click **Model Setup → Check Model**. Select a message and click **Select Object**
+to find the mesh that needs attention. Fix errors, then run the check again.
 
 Already imported a DRS and only changed its shape? Keep its existing material and go to step 6.
 
@@ -82,7 +103,7 @@ Select a mesh and open **DRS Editor → Material Editor**.
 Click **Create DRS Material**, or **Create / Upgrade DRS Material** for a mesh that already has a material.
 Choose **Default** as the material type and keep **Artist View**.
 
-![Replace an ordinary Blender material](../assets/images/guides/static/foreign-material.png)
+[![Replace an ordinary Blender material](../assets/images/guides/static/foreign-material.png)](../assets/images/guides/static/foreign-material.png)
 
 ## 5. Load your textures
 
@@ -94,12 +115,15 @@ Choose **Default** as the material type and keep **Artist View**.
 For an imported DRS, keep the assigned textures or replace the ones you want to change.
 For a foreign model, load its textures here.
 
-![Default material with a color texture assigned](../assets/images/guides/static/material.png)
+[![Default material with a color texture assigned](../assets/images/guides/static/material.png)](../assets/images/guides/static/material.png)
 
 Check the result in **Material Preview**.
 For a lit preview, use **DRS Editor → Render Setup → Add Render**.
+Keep **Environment: Forge** to use the installed Forge's lighting and ground.
+**Forge Props** is optional. Click **Update Render** after changing the setup.
+**Sun Rays** adds the Forge light shafts; press **Space** to animate their cloud mask.
 
-![The static object in a lit render setup](../assets/images/guides/static/render.png)
+[![The static object in a lit render setup](../assets/images/guides/static/render.png)](../assets/images/guides/static/render.png)
 
 For cut-out leaves or fences, enable **EnableAlphaTest** under **Material Flags**.
 See the [Default Material Guide](material_artist_workflow.md) for more material options.
@@ -110,6 +134,10 @@ See the [Default Material Guide](material_artist_workflow.md) for more material 
 
 Skip this step if your object does not need collision.
 
+If you did not enable **Collision Support** during setup, create
+**CollisionShapes_Collection** inside your model, with **Boxes_Collection**,
+**Spheres_Collection** and **Cylinders_Collection** inside it.
+
 1. Add cubes, spheres or cylinders and fit them around your model. Use several shapes if needed.
 2. Move cubes into **Boxes_Collection**, spheres into **Spheres_Collection**,
    and cylinders into **Cylinders_Collection** under this model's **CollisionShapes_Collection**.
@@ -117,6 +145,8 @@ Skip this step if your object does not need collision.
 4. Set them to **Wire** display and disable rendering for these helper objects.
 
 Keep boxes rectangular, spheres round and cylinders circular. Avoid bevels and shear.
+
+[![A wireframe collision box fitted around the model, stored in Boxes Collection](../assets/images/guides/editors/collision.png)](../assets/images/guides/editors/collision.png)
 
 ## 7. Animate your object
 
@@ -135,6 +165,10 @@ For an imported animated DRS, keep its existing rig. For a new rig:
 4. Check that each mesh's **Armature** modifier points to that rig. Use no more than
    **four bone weights per vertex**. Run **Animation Set Editor → Skinning → Check Skin Weights**.
 
+Use **Quaternion (WXYZ)** rotation on deform bones before animating. SKA stores
+bone location and quaternion rotation; animated bone scale is not exported.
+Animate the deform bones, keeping the armature object and GameOrientation still.
+
 ### Assign the Idle animation
 
 1. Create your repeating motion as an Action on the deform armature.
@@ -145,7 +179,7 @@ For an imported animated DRS, keep its existing rig. For a new rig:
 5. Open **Clip Settings → Edit Settings**. Set the clip timing and **Time addressing → Loop**, then confirm with **OK**.
 6. Use **Play** to check the loop, then click **Save** in Animation Set Editor.
 
-![Idle clip settings with Time addressing set to Loop](../assets/images/guides/animated/clip-settings.png)
+[![Idle clip settings with Time addressing set to Loop](../assets/images/guides/animated/clip-settings.png)](../assets/images/guides/animated/clip-settings.png)
 
 Animated objects automatically play **Base Idle**. Other action types are greyed out.
 
@@ -170,9 +204,12 @@ Animated objects automatically play **Base Idle**. Other action types are greyed
     To control the door:
 
     1. Create the opening motion as a separate Action.
-    2. Export it with **File → Export → Battleforge Animation (.ska)**.
+    2. Select a model mesh or its rig, then use **File → Export → BattleForge Animation (.ska)**.
+       Choose the opening Action under **Animation** and export it.
     3. Give the SKA filename to the map author. Their script plays it on the door
        and switches the door's blocking when opening or closing the passage.
+
+    [![Export a chosen Action as a separate SKA animation](../assets/images/guides/editors/export-ska.png)](../assets/images/guides/editors/export-ska.png)
 
     Keep Idle in AnimationSet. Do not add an Attack or Walk mapping for this clip.
 
@@ -181,7 +218,7 @@ Animated objects automatically play **Base Idle**. Other action types are greyed
 ## 8. Export
 
 1. Select a mesh belonging to the model.
-2. Open **DRS Editor → Model Setup → Export DRS**.
+2. Open **File → Export → BattleForge Model (.drs)**.
 3. Choose a separate output folder and a filename such as `object_stone_block.drs`.
 4. Choose the matching **Model Type**:
 
@@ -190,31 +227,50 @@ Animated objects automatically play **Base Idle**. Other action types are greyed
     | Static | Static Object (no collision) | Static Object (with collision) |
     | Animated | Animated Object (no collision) | Animated Object (with collision) |
 
-5. For an animated object, enable **Export All SKA Actions** to include the clips
+5. For an animated object, enable **Include Animation Files** to include the clips
    assigned in your saved AnimationSet. Keep **No Prefix** unless you need a different naming scheme.
-6. Keep **Mip Maps → Auto** and the other defaults. Click **Export DRS**.
+6. Keep the other defaults and click **Export DRS**. **Advanced Export Options**
+   contains texture mipmaps and mesh preparation settings.
 
-![The static-object export dialog](../assets/images/guides/static/export.png)
+Check **Export Check** in the export window. Fix any errors before exporting:
+assign a DRS material, add missing UVs, or choose a Model Type that matches
+your skeleton and collision shapes. Items marked for review do not block export.
+
+Keep **External Resources → Local + Custom** if the object uses modules or custom
+effects. See [Modules, Debris & Resources](external_resources_guide.md) to edit and
+package those files.
+
+For animated objects, save pending changes in **Animation Set Editor** and
+**Effect Set Editor** first. If an included animation file is missing, load
+the clip or restore its source file. You can review the full report with
+**Model Setup → Check Model** after the export check.
+
+[![Static-object export with advanced options collapsed](../assets/images/guides/editors/export-static.png)](../assets/images/guides/editors/export-static.png)
 
 ??? tip "Advanced: export options"
-    For extra mesh controls, open **Advanced Mesh Settings** in the export window.
+    For extra mesh controls, open **Advanced Export Options** in the export window.
 
     | Option | Setting |
     | --- | --- |
-    | Split Mesh by UV Islands | Keep enabled unless you have prepared the splits yourself. |
-    | Flip Normals | Use only to correct confirmed inside-out faces. |
-    | Auto-fix Quad Faces | Keep enabled to export quads as triangles. |
-    | Mip Maps | Keep **Auto**. Change only to limit the exported mip levels. |
-    | Keep Debug Collection | Enable to inspect the prepared export copy. |
+    | Split UV Seams | Keep enabled unless you have prepared the splits yourself. |
+    | Flip Face Normals | Use only to correct confirmed inside-out faces. |
+    | Triangulate Faces | Keep enabled to export quads as triangles. |
+    | Texture Mipmaps | Keep **Full Chain**. Change only to limit the exported mip levels. |
+    | Debug Export → Keep Export Copy | Enable to inspect the prepared export copy. |
+
+    **Texture Mipmaps** controls which image levels are saved in the DDS.
+    It does not force the game to choose a sharper level at a given distance.
+
+    [![Advanced texture mipmaps and mesh preparation options](../assets/images/guides/editors/export-model-advanced.png)](../assets/images/guides/editors/export-model-advanced.png)
 
 <span id="8-check-the-exported-copy"></span>
 
 ## 9. Check the exported copy
 
 1. Keep the exported `.drs`, `.dds` textures and any `.ska` clips together in the output folder.
-2. Import the DRS into a fresh Blender scene. Enable **Import Collision Shape** if used.
+2. Import the DRS into a fresh Blender scene. Enable **Collision Shapes** if used.
    Check orientation, size, textures and collision fit. For an animated object,
-   also enable **Import Animation** and check the full Idle loop.
+   also enable **Animation Clips** and check the full Idle loop.
 3. Test it in the Skylords Map Editor.
 
 If a texture is missing, check its slot in Material Editor and the export folder.
