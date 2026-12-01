@@ -3,7 +3,7 @@ name: Deploy documentation
 on:
   push:
     branches:
-      - dev
+      - master
     paths:
       - "sr_impex/docs/**"
       - "sr_impex/mkdocs.yml"
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: documentation-dev
+  group: documentation-master
   cancel-in-progress: true
 
 jobs:
