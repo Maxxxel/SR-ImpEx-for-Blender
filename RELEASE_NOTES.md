@@ -39,3 +39,11 @@ this separate archive is optional and is not the add-on installer.
 The installable add-on ZIP excludes local experiments, research documents and
 obsolete asset libraries. Artist guides are available at
 https://maxxxel.github.io/SR-ImpEx-for-Blender/.
+
+## Validation
+
+- 204 automated tests for formats, materials, animation, effects, resources and packaging.
+- ZIP installation, registration, model setup, cubemap creation, export and readback
+  in Blender 4.5.3 LTS and 5.0.1.
+- All 57 material profiles and saved-material migration checked in both Blender versions.
+- Public guide build and search verified to exclude research documents.
