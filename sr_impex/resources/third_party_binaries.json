@@ -1,0 +1,58 @@
+[
+  {
+    "file": "resources/texassemble.exe",
+    "sha256": "596f58eb138dde0291e443644c320e32fe3a74a347b0bfdc7db327414754a153"
+  },
+  {
+    "file": "resources/texconv.exe",
+    "sha256": "4627459c7502f0fe9bbb0d51fd2b33c00e6518a5fcb2f35d81752d6c29130dd3"
+  },
+  {
+    "file": "resources/vgmstream/avcodec-vgmstream-59.dll",
+    "sha256": "dc6f469c2f1728d8f8809223c190af693ee48e5e005b73711fc356c91b8c3adc"
+  },
+  {
+    "file": "resources/vgmstream/avformat-vgmstream-59.dll",
+    "sha256": "909cf4b58656b0ed6913ff6e9964b76eadeaf65f1396852d90d4c8bc0cc18f05"
+  },
+  {
+    "file": "resources/vgmstream/avutil-vgmstream-57.dll",
+    "sha256": "89ef867a5bb25e203f61bb2d2add2d1b02c672a3706095c4522189f38489cf3c"
+  },
+  {
+    "file": "resources/vgmstream/libatrac9.dll",
+    "sha256": "baf0d5e741451761b67364485f52b1844df79d1a26e7ce7e655bde7317520bb4"
+  },
+  {
+    "file": "resources/vgmstream/libcelt-0061.dll",
+    "sha256": "6421f8c1846d52b1ff43a6e570cfba80cc85c9f032f59af07cb65a35647bb218"
+  },
+  {
+    "file": "resources/vgmstream/libcelt-0110.dll",
+    "sha256": "81da4f358d9aef949a6dc23cdbd0bf4432a1a1f43c89fd5dc3a30e712a5f4012"
+  },
+  {
+    "file": "resources/vgmstream/libg719_decode.dll",
+    "sha256": "385f1dde89acddebd03fdd61858395703ba7bf146e19a965479ccee702be3069"
+  },
+  {
+    "file": "resources/vgmstream/libmpg123-0.dll",
+    "sha256": "2bae5dcb2071b09d9b1c1803ec345954e80046bdc4cae08bc85853040ac6202b"
+  },
+  {
+    "file": "resources/vgmstream/libspeex-1.dll",
+    "sha256": "4373dd6b292fe4a65f91d94e50802b7aedff6a4f7544d05274cab105aee08a6a"
+  },
+  {
+    "file": "resources/vgmstream/libvorbis.dll",
+    "sha256": "f7b2b3d82abfcfeccf1c1135c7a333eb280c0d1ebf3951281bbb7759c055b092"
+  },
+  {
+    "file": "resources/vgmstream/swresample-vgmstream-4.dll",
+    "sha256": "4e3db31079dddf7588c743a2e414f4eeb954acb55b0cd6d04d57f0e4148272e0"
+  },
+  {
+    "file": "resources/vgmstream/vgmstream-cli.exe",
+    "sha256": "71027230c2f12a8bd63067d304c399290c287e45c258e20b4ddc85dce8349374"
+  }
+]

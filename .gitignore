@@ -22,3 +22,8 @@ sr_impex/site
 /.codex*
 /research
 /artifacts/
+
+# Obsolete local preview artwork; generated defaults are used by V4.
+/sr_impex/resources/assets/BattleforgeMaterial.blend
+/sr_impex/resources/assets/blender_assets.cats.txt
+/sr_impex/resources/assets/earth-cubemap.dds

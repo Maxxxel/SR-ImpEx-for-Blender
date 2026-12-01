@@ -1,6 +1,6 @@
-# SR-ImpEx 4.0.0-rc.1
+# SR-ImpEx 4.0.0
 
-V4 release candidate for Blender 4.5 LTS and 5.0 on Windows.
+V4 for Blender 4.5 LTS and 5.0 on Windows.
 
 ## Artist tools
 
@@ -14,7 +14,7 @@ V4 release candidate for Blender 4.5 LTS and 5.0 on Windows.
 
 ## Install
 
-Download **SR-ImpEx-for-Blender-4.0.0-rc.1.zip** and install it through Blender's
+Download **SR-ImpEx-for-Blender-4.0.0.zip** and install it through Blender's
 **Preferences > Add-ons > Install from Disk**. Enable **SR-ImpEx** and configure
 the Skylords Reborn folder. Restart Blender if replacing an older add-on.
 
@@ -23,15 +23,19 @@ when sharing or reopening it in Blender.
 
 ## Scope and known limits
 
-- The experimental Offline Forge integration is excluded from this candidate.
+- The experimental Offline Forge integration is excluded from this release.
 - Blender previews do not reproduce every native rendering or gameplay feature.
   The guides describe the remaining limits and native-editor checks.
 - Game assets are read from your installation; exporting a model does not grant
   redistribution rights to referenced game content.
 
-## Maintainer checklist before publication
+## License and source
 
-This release is prepared as a draft pending resolution of the project license,
-including compatibility with the GPL updater, exact bundled codec build/source
-obligations, and redistribution permissions for preview textures. Existing license
-texts and third-party notices are retained; this draft does not claim legal clearance.
+SR-ImpEx's add-on code is now licensed under **GPL-3.0-or-later**. Original
+updater and third-party notices are included. Matching audio-library sources
+and build instructions are supplied in **SR-ImpEx-third-party-sources-4.0.0.zip**;
+this separate archive is optional and is not the add-on installer.
+
+The installable add-on ZIP excludes local experiments, research documents and
+obsolete asset libraries. Artist guides are available at
+https://maxxxel.github.io/SR-ImpEx-for-Blender/.

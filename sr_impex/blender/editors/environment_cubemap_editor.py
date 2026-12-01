@@ -68,8 +68,40 @@ def _find_active_drs_model_collection(context: bpy.types.Context) -> bpy.types.C
     return None
 
 
-def _default_earth_cubemap_path() -> str:
-    return os.path.join(resource_dir, "assets", "earth-cubemap.dds")
+def _default_environment_image():
+    """Create an original neutral studio environment without bundled artwork."""
+    import numpy as np
+    name = 'SR Neutral Studio Cubemap'
+    existing = bpy.data.images.get(name)
+    if existing is not None:
+        return existing
+    size = 64
+    values = (np.arange(size, dtype=np.float32) + .5) * (2. / size) - 1.
+    u, v = np.meshgrid(values, values)
+    one = np.ones_like(u)
+    directions = ((one, -v, -u), (-one, -v, u), (u, one, v),
+                  (u, -one, -v), (u, -v, one), (-u, -v, -one))
+    faces = []
+    key = np.array((-.6, .8, -.4), dtype=np.float32)
+    key /= np.linalg.norm(key)
+    for components in directions:
+        direction = np.stack(components, axis=-1)
+        direction /= np.linalg.norm(direction, axis=-1, keepdims=True)
+        elevation = direction[..., 1:2]
+        horizon = np.array((.38, .4, .43), dtype=np.float32)
+        sky = np.array((.32, .42, .58), dtype=np.float32)
+        floor = np.array((.08, .07, .06), dtype=np.float32)
+        color = horizon + np.maximum(elevation, 0.) * (sky - horizon)
+        color += np.maximum(-elevation, 0.) * (floor - horizon)
+        color += .65 * np.maximum(np.sum(direction * key, axis=-1, keepdims=True), 0.) ** 32
+        faces.append(np.concatenate((color, np.ones_like(elevation)), axis=-1))
+    image = bpy.data.images.new(name, width=size * 6, height=size,
+                                alpha=True, float_buffer=True)
+    image.colorspace_settings.name = 'Non-Color'
+    image.pixels.foreach_set(np.concatenate(faces, axis=1).ravel())
+    image.update()
+    image.pack()
+    return image
 
 
 def _has_env_cubemap(source_collection: bpy.types.Collection) -> bool:
@@ -95,7 +127,7 @@ def _debug_export_dir() -> str:
 class DRS_OT_init_environment_cubemap(bpy.types.Operator):
     bl_idname = "drs.init_environment_cubemap"
     bl_label = "Init Cubemap"
-    bl_description = "Create/update the environment cubemap helper using the bundled earth cubemap"
+    bl_description = "Create or reset the environment cubemap with a neutral studio reflection"
 
     def execute(self, context):
         source_collection = _find_active_drs_model_collection(context)
@@ -103,10 +135,9 @@ class DRS_OT_init_environment_cubemap(bpy.types.Operator):
             self.report({"ERROR"}, "Select a DRSModel_* collection first.")
             return {"CANCELLED"}
 
-        default_env = _default_earth_cubemap_path()
         helper = create_environment_cubemap_helper(
             source_collection,
-            image_path=default_env if os.path.exists(default_env) else None,
+            image=_default_environment_image(),
         )
         if helper is None:
             self.report({"ERROR"}, "Failed to create environment cubemap helper.")
@@ -139,7 +170,7 @@ class DRS_OT_remove_environment_cubemap(bpy.types.Operator):
 class DRS_OT_material_add_environment_cubemap(bpy.types.Operator):
     bl_idname = "drs.material_add_environment_cubemap"
     bl_label = "Add Cubemap"
-    bl_description = "Add or reset the model environment cubemap using the bundled earth cubemap"
+    bl_description = "Add or reset the model environment cubemap with a neutral studio reflection"
 
     def execute(self, context):
         source_collection = _find_active_drs_model_collection(context)
@@ -147,10 +178,9 @@ class DRS_OT_material_add_environment_cubemap(bpy.types.Operator):
             self.report({"ERROR"}, "Active object is not part of a DRSModel_* collection.")
             return {"CANCELLED"}
 
-        default_env = _default_earth_cubemap_path()
         helper = create_environment_cubemap_helper(
             source_collection,
-            image_path=default_env if os.path.exists(default_env) else None,
+            image=_default_environment_image(),
         )
         if helper is None:
             self.report({"ERROR"}, "Failed to add environment cubemap.")

@@ -7,7 +7,7 @@ import bpy
 
 project = Path(__file__).resolve().parents[1]
 arguments = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-package = Path(arguments[0]) if arguments else project / 'artifacts/SR-ImpEx-for-Blender-4.0.0-rc.1.zip'
+package = Path(arguments[0]) if arguments else project / 'artifacts/SR-ImpEx-for-Blender-4.0.0.zip'
 offline_forge_files = {
     'sr_impex/blender/forge_capture.js',
     'sr_impex/blender/forge_protocol.py',
@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix='sr-editor-install-') as folder:
     assert bpy.ops.scene.new_bf_scene(model_name='packaged_editor', use_selected=True) == {'FINISHED'}
     assert bpy.ops.drs.setup_material() == {'FINISHED'}
     assert bpy.ops.drs.check_model() == {'FINISHED'}
+    assert bpy.ops.drs.material_add_environment_cubemap() == {'FINISHED'}
+    assert bpy.data.images.get('SR Neutral Studio Cubemap') is not None
     from sr_impex.utilities.artist_context import find_model
     model=find_model(bpy.context);model.sr_model_size=2.
     from sr_impex.blender.model_size import helper

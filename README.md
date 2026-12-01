@@ -7,10 +7,9 @@
 Create and edit BattleForge / Skylords Reborn models in Blender. Import and export
 DRS models, SKA animations, BMG buildings and BMS mesh states.
 
-## V4 release candidate
+## V4
 
-V4 is being prepared as a release candidate. Until it is published, the latest
-public release remains V3.9.2. The Offline Forge integration is deferred.
+V4 supports Blender 4.5 LTS and 5.0 on Windows. The Offline Forge integration is deferred.
 
 - Material Editor with material-specific textures, flags and parameters.
 - Animated flow, wind, refraction and environment previews, with a render setup
@@ -63,15 +62,16 @@ The package includes the add-on and applicable license notices. Local experiment
 research documents, obsolete asset libraries and the Offline Forge integration
 are excluded. Artist guides are published separately on GitHub Pages.
 
-The **Prepare release** GitHub Actions workflow creates a draft prerelease by
-default. A push to master does not publish a release automatically.
+The **Prepare release** GitHub Actions workflow creates a draft by default.
+A push to master does not publish a release automatically.
 
 Report bugs through [GitHub Issues](https://github.com/Maxxxel/SR-ImpEx-for-Blender/issues),
 including your Blender version and the import or export error.
 
 ## License
 
-See [license](license) for the current project terms and the notices distributed
-with third-party components. The project license and bundled dependency/asset
-permissions still require review before a public V4 release. The updater carries
-its own GPL-2.0-or-later notices; those are included in the add-on package.
+SR-ImpEx's own add-on code is licensed under **GPL-3.0-or-later**; see
+[license](license). Third-party components retain their original terms and
+notices; see [Third-party notices](sr_impex/THIRD_PARTY_NOTICES.md).
+The matching audio-library sources are provided as a separate release asset.
+Game content is not covered by the add-on's code license.

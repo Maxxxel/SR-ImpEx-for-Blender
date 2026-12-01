@@ -13,6 +13,7 @@ RUNTIME_DIRS = ('blender', 'core', 'definitions', 'resources', 'updater', 'utili
 EXCLUDED = {
     'sr_impex/resources/assets/BattleforgeMaterial.blend',
     'sr_impex/resources/assets/blender_assets.cats.txt',
+    'sr_impex/resources/assets/earth-cubemap.dds',
     'sr_impex/resources/texconv.dll',
     'sr_impex/resources/vgmstream/in_vgmstream.dll',
     'sr_impex/resources/vgmstream/xmp-vgmstream.dll',
@@ -29,7 +30,7 @@ EXCLUDED = {
 def included(name):
     if name in EXCLUDED or name.endswith('/'):
         return False
-    if name in {'license', 'sr_impex/__init__.py'}:
+    if name in {'license', 'sr_impex/LICENSE', 'sr_impex/THIRD_PARTY_NOTICES.md', 'sr_impex/__init__.py'}:
         return True
     if any(part in {'__pycache__', 'asset_cache', 'temp'} for part in Path(name).parts):
         return False
@@ -70,7 +71,8 @@ def build(ref='HEAD', version=None, output_dir=None):
     with zipfile.ZipFile(package) as archive:
         if archive.testzip():
             raise SystemExit('Package integrity check failed')
-        for required in ('license', 'sr_impex/__init__.py',
+        for required in ('license', 'sr_impex/LICENSE', 'sr_impex/THIRD_PARTY_NOTICES.md',
+                         'sr_impex/__init__.py',
                          'sr_impex/updater/COPYING.GPL-2.0.txt',
                          'sr_impex/resources/LICENSE', 'sr_impex/resources/vgmstream/COPYING'):
             if required not in archive.namelist():

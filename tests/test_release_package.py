@@ -23,6 +23,8 @@ class ReleasePackageTests(unittest.TestCase):
                 path.write_text(content, encoding='utf-8')
             fixtures = {
                 'license': 'project license',
+                'sr_impex/LICENSE': 'add-on license',
+                'sr_impex/THIRD_PARTY_NOTICES.md': 'third-party notices',
                 'sr_impex/__init__.py': 'bl_info = {"version": (4, 0, 0)}\nRELEASE_CHANNEL = "rc.1"\n',
                 'sr_impex/blender/editor.py': '# committed',
                 'sr_impex/blender/forge_view.py': '# deferred',

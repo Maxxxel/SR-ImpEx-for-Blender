@@ -1,8 +1,7 @@
 # Skylords Reborn Blender Artist Guides
 
-Create and export models with SR-ImpEx. These guides describe the upcoming V4
-development build. V4 is not released yet; the current public release may look
-different or lack some of the features shown here.
+Create and export models with **SR-ImpEx V4** for Blender 4.5 LTS and 5.0.
+Download the add-on ZIP from [GitHub Releases](https://github.com/Maxxxel/SR-ImpEx-for-Blender/releases/latest).
 
 **Start here:** [Object Guide](plugin/object_creation_guide.md) — create or edit static and animated props from an existing DRS, a new model or a foreign model.
 

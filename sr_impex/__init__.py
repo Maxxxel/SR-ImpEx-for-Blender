@@ -42,12 +42,11 @@ bl_info = {
     "blender": (4, 5, 0),
     "version": (4, 0, 0),
     "location": "File > Import",
-    "warning": "Release candidate",
+    "warning": "",
     "category": "Import-Export",
     "tracker_url": "",
 }
 
-RELEASE_CHANNEL = "rc.1"
 IS_DEV_VERSION = False
 resource_dir = dirname(realpath(__file__)) + "/resources"
 
