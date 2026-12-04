@@ -25,7 +25,7 @@ def source_payload(root,name):
 
 
 def preserve_mesh_file_layout(root,generated):
-    """Keep source schema and Point0/U/V; their downstream use is unresolved."""
+    """Keep source schema and carry projection points through geometry changes."""
     raw=source_payload(root,'CDspMeshFile')
     if raw is None:return generated
     from sr_impex.definitions.mesh_definitions import CDspMeshFile
@@ -35,6 +35,9 @@ def preserve_mesh_file_layout(root,generated):
     generated.magic=source.magic;generated.zero=source.zero
     generated.legacy_header=source.legacy_header
     generated.some_points=deepcopy(source.some_points)
+    from sr_impex.utilities.mesh_projection import transformed_points
+    points=transformed_points(source,generated)
+    if points is not None:generated.some_points=points
     return generated
 
 

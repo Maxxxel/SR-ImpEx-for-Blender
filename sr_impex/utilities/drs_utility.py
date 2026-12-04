@@ -35,6 +35,7 @@ from sr_impex.utilities.skeleton_metadata import (
     display_bone_name, export_bone_identities, super_parent_matrix,
 )
 from sr_impex.utilities.drs_material_metadata import METADATA_KEY, capture_metadata, missing_texture_ids, restore_metadata
+from sr_impex.utilities.export_naming import isolated_names, names as export_names
 
 from sr_impex.definitions.animation_definitions import AnimationSet, IKAtlas, AnimationTimings, AnimationTiming, TimingVariant, Timing, AnimationMarkerSet, ModeAnimationKey, AnimationSetVariant, AnimationMarker
 from sr_impex.definitions.skeleton_definitions import BoneMatrix, DRSBone, JointGroup, CSkSkeleton, CSkSkinInfo, BoneWeight, CDspJointMap, Bone, BoneVertex
@@ -86,12 +87,6 @@ MAX_DEPTH = 32
 
 logger = MessageLogger()
 resource_dir = dirname(dirname(realpath(__file__))) + "/resources"
-texture_cache_col = {}
-texture_cache_nor = {}
-texture_cache_par = {}
-texture_cache_flu = {}
-texture_cache_ref = {}
-texture_cache_env = {}
 _preview_textures = ContextVar('preview_textures', default=None)
 
 ENV_TEXTURE_IDENTIFIER = 1701738100
@@ -1178,26 +1173,7 @@ def compute_texture_key(image):
 
 
 def get_cache_for_type(file_ending: str) -> dict:
-    if file_ending == "_col":
-        return texture_cache_col
-    elif file_ending == "_nor":
-        return texture_cache_nor
-    elif file_ending == "_par":
-        return texture_cache_par
-    elif file_ending == "_ref":
-        return texture_cache_ref
-    elif file_ending == "_flu":
-        return texture_cache_flu
-    elif file_ending == ENV_TEXTURE_SUFFIX:
-        return texture_cache_env
-    else:
-        # Fallback to a general cache if needed.
-        logger.log(
-            f"Unknown file ending '{file_ending}'. Using default cache.",
-            "Warning",
-            "WARNING",
-        )
-        return {}
+    return export_names().conversions.setdefault(file_ending,{})
 
 
 def get_converted_texture(
@@ -1209,36 +1185,35 @@ def get_converted_texture(
     dxt_format: str = "DXT5",
     extra_args: list[str] = None,
     mip_maps: str = "auto",
+    preferred_name: str = None,
 ):
     # Select the appropriate cache based on the file ending.
     cache = get_cache_for_type(file_ending)
     content_key = (compute_texture_key(img), tuple(img.size), img.colorspace_settings.name,
                    file_ending, dxt_format, tuple(extra_args or ()), str(mip_maps))
-    key = (content_key, os.path.abspath(folder_path))
+    key = (content_key, os.path.abspath(folder_path), preferred_name)
 
     # print(f"Generating Key for {model_name} {file_ending}: {key}")
-    if key in cache:
+    if key in cache and (Path(folder_path) / (cache[key] if cache[key].lower().endswith('.dds') else cache[key]+'.dds')).is_file():
         # print(f"Found {model_name} {file_ending} in cache: {cache[key]}")
         # Texture already converted, reuse the existing DDS file path.
         return cache[key]
 
-    # If no texture of this type has been cached yet, use model_name without the mesh index.
-    # Otherwise, include the mesh_index to distinguish this texture.
-    if len(cache) == 0:
-        texture_name = f"{model_name}{file_ending}"
-    else:
-        texture_name = f"{model_name}{mesh_index}{file_ending}"
+    from sr_impex.utilities.export_naming import names
+    texture_name = names().texture(folder_path, model_name, file_ending,
+                                   ('pixels', content_key), preferred_name)
 
     # Call your conversion function (make sure convert_image_to_dds is defined and available)
     try:
         preview = _preview_textures.get()
-        dds_file = Path(folder_path) / (texture_name + '.dds')
+        dds_file = Path(folder_path) / (texture_name if texture_name.lower().endswith('.dds') else texture_name + '.dds')
+        dds_file.parent.mkdir(parents=True, exist_ok=True)
         cached = (preview[1].get(content_key) or preview[0].get(content_key)) if preview is not None else None
         if cached is not None:
             dds_file.write_bytes(cached)
         else:
             ret_code, _, stderr = convert_image_to_dds(
-                img, texture_name, folder_path, dxt_format, extra_args, file_ending, mip_maps
+                img, dds_file.stem, str(dds_file.parent), dxt_format, extra_args, file_ending, mip_maps
             )
             if ret_code != 0:
                 logger.log(
@@ -4054,6 +4029,14 @@ def create_cdsp_mesh_file(
     (_cdsp_meshfile.bounding_box_lower_left_corner,
      _cdsp_meshfile.bounding_box_upper_right_corner) = combined_mesh_bounds(_cdsp_meshfile.meshes)
 
+    # Static terrain decals derive their placement from the projection anchors'
+    # X/Z minima. Fresh files must use their actual geometry, not a unit square.
+    from sr_impex.definitions.base_types import Vector4
+    lower=_cdsp_meshfile.bounding_box_lower_left_corner
+    upper=_cdsp_meshfile.bounding_box_upper_right_corner
+    _cdsp_meshfile.some_points=[Vector4(lower.x,lower.y,lower.z,1.),
+        Vector4(upper.x,lower.y,lower.z,1.),Vector4(lower.x,lower.y,upper.z,1.)]
+
     return _cdsp_meshfile, mesh_bone_data
 
 
@@ -5183,6 +5166,7 @@ def save_drs(context,filepath,split_mesh_by_uv_islands=True,flip_normals=False,k
 
 
 @_isolated_export
+@isolated_names
 def _save_drs_content(
     context: bpy.types.Context,
     filepath: str,
@@ -5199,7 +5183,6 @@ def _save_drs_content(
     source_root=None,
 ):
     """Save the DRS file."""
-    global texture_cache_col, texture_cache_nor, texture_cache_par, texture_cache_ref, texture_cache_flu, texture_cache_env  # pylint: disable=global-statement
     from pathlib import Path
     output_path = Path(filepath).resolve()
     if any(parent.name.lower() == 'unpack' for parent in output_path.parents):
@@ -5611,12 +5594,6 @@ def _save_drs_content(
         bpy.data.collections.remove(source_collection_copy)
 
     # Cleanup
-    texture_cache_col = {}
-    texture_cache_nor = {}
-    texture_cache_par = {}
-    texture_cache_ref = {}
-    texture_cache_flu = {}
-    texture_cache_env = {}
     new_drs_file = None
     unified_mesh = None
     meshes_collection = None

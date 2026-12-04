@@ -41,7 +41,7 @@ def references(value,seen=None):
     if type(value).__name__=='SLocator':
         name=value.file_name
         if name and Path(name).suffix.lower() in EXTENSIONS:
-            yield Reference(name,'MODULE' if value.class_id in (1,5) else 'EFFECT' if Path(name).suffix.lower() in ('.fxb','.xml') else 'RESOURCE')
+            yield Reference(name,'MODULE' if value.class_id in (1,2) else 'EFFECT' if Path(name).suffix.lower() in ('.fxb','.xml') else 'RESOURCE')
         return
     if type(value).__name__=='Keyframe' and hasattr(value,'keyframe_type'):
         if value.keyframe_type in (0,1,2):
@@ -165,7 +165,15 @@ class AssetPackage:
         if ref.folder and '/' not in name:
             try:return self.library.resolve(ref.folder+'/'+name,parent)
             except FileNotFoundError:pass
-        return self.library.resolve(name,parent)
+        try:return self.library.resolve(name,parent)
+        except ValueError:
+            # Building construction locators use the shared construction folder.
+            # A matching FX mesh basename must not make that lookup ambiguous.
+            if (ref.role=='MODULE' and '/' not in name and
+                    game_path(parent,parent.name).casefold().startswith('bf1/gfx/buildings/')):
+                try:return self.library.resolve('bf1/gfx/buildings/construction/'+name,parent)
+                except FileNotFoundError:pass
+            raise
 
     def _local_output(self,asset,parent,parent_output,ref):
         name=ref.name.replace('\\','/')

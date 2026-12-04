@@ -185,6 +185,10 @@ Export includes hidden states, state DRS files, textures, local destruction XML
 and its `meshes/` resources. Custom global dependencies go into **AdditionalFiles**.
 Review `<building>.assets.json` and `<building>.bmg-export.json` before sharing.
 
+Existing module, decal and texture filenames are kept when editing a building.
+New buildings use `Module0`, `Module1`, etc., and a `_decal` resource. Shared
+textures are exported once. Different textures receive separate filenames.
+
 To edit debris, destruction XML or module resources, follow
 [Modules, Debris & Resources](external_resources_guide.md).
 

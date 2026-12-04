@@ -31,6 +31,7 @@ from sr_impex.utilities.resource_container import (
 )
 from sr_impex.utilities.skeleton_metadata import RESOURCE_META
 from sr_impex.blender.editors.bmg_state_editor import MESHGRID_BLOB_KEY
+from sr_impex.utilities.export_naming import isolated_names, resource_name
 from sr_impex.blender.editors.animation_set_editor import ANIM_BLOB_KEY
 from sr_impex.blender.editors.effect_set_editor import EFFECT_BLOB_KEY, blob_to_effectset
 from sr_impex.blender.editors.locator_editor import BLOB_KEY, blob_to_cdrw
@@ -396,7 +397,7 @@ def export_resource(root, state, path, options):
                         if any(obj.vertex_groups[g.group].name not in bone_map for g in influences):
                             raise ValueError(f"Mesh {obj.name} has weights for a missing skeleton bone")
             unified = du.create_unified_mesh(meshes)
-            meshfile, mesh_bones = du.create_cdsp_mesh_file(meshes, path.stem, str(path.parent),
+            meshfile, mesh_bones = du.create_cdsp_mesh_file(meshes, options.get('texture_model_name',path.stem), str(path.parent),
                 False, bool(rig), options.get("mip_maps", "auto"), du.get_environment_cubemap_image(root))
             if meshfile is None:
                 raise ValueError(f"Could not export materials/geometry for {state.name}; see SR ImpEx log")
@@ -586,6 +587,7 @@ def _copy_dependencies(stage, resources, manifest):
                 pending.append((base, target, dep))
 
 
+@isolated_names
 def export_building(context, filepath, root=None, **options):
     from sr_impex.utilities import drs_utility as du
     root = root or find_building(context)
@@ -636,6 +638,8 @@ def export_building(context, filepath, root=None, **options):
     if EFFECT_BLOB_KEY in root and 'EffectSet' not in nodes and node_policy.get('EffectSet')!='ADD':
         raise ValueError("This layout has no EffectSet; choose a layout with effects")
     name = destination.stem
+    options=dict(options,texture_model_name=name)
+    original_name=Path(source_path).stem if source_path else ''
     if not grid.name:
         grid.name = name
     manifest = {'format_version': 1, 'building': destination.name, 'states': [],
@@ -646,18 +650,29 @@ def export_building(context, filepath, root=None, **options):
         resources = []
         source_dir = Path(source_path).parent if source_path else None
         dependency_contexts = []
+        occupied=sorted({index for index,_ in state_collections(root)})
+        used_resources=set()
         for (index, state_id), col in sorted(state_collections(root).items()):
-            resource_name = f'{name}_cell{index:03d}_s{state_id}.drs'
-            value = export_resource(root, col, stage / resource_name, options)
+            state = next(s for s in grid.mesh_modules[index].state_based_mesh_set.mesh_states if s.state_id == state_id)
+            fallback=f'{name}_Module{occupied.index(index)}_s{state_id}.drs'
+            existing=col.get('bmg_resource_file') or state.resource_file
+            filename=resource_name(existing,original_name,name,fallback)
+            if filename.casefold() in used_resources:
+                filename=resource_name('',original_name,name,fallback)
+            if filename.casefold() in used_resources:raise ValueError(f'Building resource filename is used twice: {filename}')
+            used_resources.add(filename.casefold())
+            (stage/filename).parent.mkdir(parents=True,exist_ok=True)
+            value = export_resource(root, col, stage / filename, options)
             resources.append(value)
             resource_source = Path(col[SOURCE_PATH]).parent if SOURCE_PATH in col else source_dir
             dependency_contexts.append((value, resource_source, stage))
-            state = next(s for s in grid.mesh_modules[index].state_based_mesh_set.mesh_states if s.state_id == state_id)
-            state.resource_file = resource_name
-            manifest['states'].append({'cell': index, 'state': state_id, 'resource': resource_name})
+            state.resource_file = filename
+            manifest['states'].append({'cell': index, 'state': state_id, 'resource': filename})
         ground = child(root, 'GroundDecal_Collection')
         if ground and any(o.type == 'MESH' for o in ground.all_objects):
-            ground_name = f'{name}_ground.drs'
+            ground_name = resource_name(grid.ground_decal,original_name,name,f'{name}_decal.drs')
+            if ground_name.casefold() in used_resources:raise ValueError('Ground decal shares a state resource filename')
+            (stage/ground_name).parent.mkdir(parents=True,exist_ok=True)
             ground_resource = export_resource(root, ground, stage / ground_name, options)
             resources.append(ground_resource)
             dependency_contexts.append((ground_resource,
@@ -766,11 +781,11 @@ def export_building(context, filepath, root=None, **options):
         for ref in required if options.get('dependency_mode','CUSTOM')!='NONE' else []:
             if not (stage / ref.replace('\\', '/')).is_file():
                 raise ValueError(f"Missing required building resource: {ref}")
-        for value in resources:
+        for value,_,resource_dir in dependency_contexts:
             for mesh in value.cdsp_mesh_file.meshes:
                 for texture in mesh.textures.textures:
                     for ref in asset_references(texture):
-                        if not (stage / ref.replace('\\', '/')).is_file():
+                        if not (resource_dir / ref.replace('\\', '/')).is_file():
                             raise ValueError(f"Missing required material texture: {ref}")
         manifest['external_references'] = sorted(set(manifest['external_references']))
         manifest['files'] = sorted(p.relative_to(stage).as_posix() for p in stage.rglob('*') if p.is_file())

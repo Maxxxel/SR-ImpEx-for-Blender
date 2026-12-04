@@ -1,13 +1,16 @@
 """Install the current editor ZIP into a temporary path and exercise its operators."""
 from pathlib import Path
 import sys
+import re
 import tempfile
 import zipfile
 import bpy
 
 project = Path(__file__).resolve().parents[1]
 arguments = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-package = Path(arguments[0]) if arguments else project / 'artifacts/SR-ImpEx-for-Blender-4.0.0.zip'
+version='.'.join(re.search(r'"version":\s*\((\d+),\s*(\d+),\s*(\d+)\)',
+    (project/'sr_impex/__init__.py').read_text(encoding='utf-8')).groups())
+package = Path(arguments[0]) if arguments else project / f'artifacts/SR-ImpEx-for-Blender-{version}.zip'
 offline_forge_files = {
     'sr_impex/blender/forge_capture.js',
     'sr_impex/blender/forge_protocol.py',

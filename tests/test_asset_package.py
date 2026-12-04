@@ -19,6 +19,20 @@ class AssetPackageTests(unittest.TestCase):
         path=self.put(self.source/'model.bms',value.to_bytes());self.put(self.stage/path.name,path.read_bytes());return path
     def package(self,path,mode='CUSTOM',overrides=()):
         graph=AssetPackage(self.stage,self.library,mode,overrides);graph.add(path.name,path);return graph,graph.finish(path.stem)
+    def test_building_construction_context_resolves_duplicate_effect_mesh_basename(self):
+        from sr_impex.utilities.effect_assets import Asset
+        from sr_impex.definitions.locator_definitions import SLocator
+        name='construction_nature_module1_s0.drs'
+        correct=self.put(self.game/'Mods/Unpack/bf1/gfx/buildings/construction'/name,b'building')
+        self.put(self.game/'Mods/Unpack/bf1/gfx/effects/meshes'/name,b'effect')
+        graph=AssetPackage(self.stage,self.library)
+        parent=Asset('bf1/gfx/buildings/nature/test/model.bmg',self.source/'model.bmg')
+        reference=next(references(SLocator(class_id=2,file_name=name)))
+        self.assertEqual(reference.role,'MODULE')
+        result=graph._resolve(reference,parent)
+        self.assertEqual(result.source,correct)
+        self.assertEqual(result.read(),b'building')
+
     def test_local_destruction_xml_and_texture_layout(self):
         path=self.model(['damage.xml'])
         raw=b'<Effect length="5"><Static type="Texture" value="model_col.dds" /></Effect>'

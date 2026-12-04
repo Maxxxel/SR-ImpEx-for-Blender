@@ -902,6 +902,8 @@ def pack_artist_map(settings, material):
 def export_material(obj, mesh, mesh_index, model_name, folder_path, mip_maps, converter):
     """Populate a mesh's full material block without the legacy Default-only path."""
     import shutil
+    import hashlib
+    from sr_impex.utilities.export_naming import names
     material=obj.active_material;settings=material.drs_settings
     sync_material(material,obj);apply_parameter_blocks(obj,mesh)
     mesh.textures=Textures()
@@ -927,21 +929,29 @@ def export_material(obj, mesh, mesh_index, model_name, folder_path, mip_maps, co
             untouched=(not generated and row.source_path and Path(row.source_path).is_file() and image is not None
                        and not image.is_dirty and Path(bpy.path.abspath(image.filepath)).resolve()==Path(row.source_path).resolve()
                        and mip_maps=='auto')
+            same_source=(not generated and row.source_path and (image is None or
+                Path(bpy.path.abspath(image.filepath)).resolve()==Path(row.source_path).resolve()))
+            preferred=(row.source_name or Path(row.source_path).stem) if same_source else None
             if untouched:
-                name=f'{model_name}_{mesh_index}{suffix}'
-                destination=Path(folder_path)/(name+'.dds')
+                signature=('dds',hashlib.sha256(Path(row.source_path).read_bytes()).hexdigest())
+                name=names().texture(folder_path,model_name,suffix,signature,preferred)
+                destination=Path(folder_path)/(name if name.lower().endswith('.dds') else name+'.dds')
+                destination.parent.mkdir(parents=True,exist_ok=True)
                 if Path(row.source_path).resolve()!=destination.resolve():shutil.copy2(row.source_path,destination)
                 texture.name=name
             elif image is not None:
                 texture.name=converter(image,model_name,mesh_index,folder_path,
                     file_ending=suffix,dxt_format='DXT5',mip_maps=mip_maps,
+                    preferred_name=preferred,
                     extra_args=['-bc','u','-sepalpha'] if image.colorspace_settings.name=='Non-Color' else None)
                 if not texture.name:raise ValueError(f'Failed to export {row.name}')
             elif row.source_path and Path(row.source_path).is_file():
                 # Some source DDS formats cannot be sampled by Blender. Preserve
                 # their bytes as a copied resource instead of silently dropping it.
-                name=f'{model_name}_{mesh_index}{suffix}.dds'
-                destination=Path(folder_path)/name
+                signature=('dds',hashlib.sha256(Path(row.source_path).read_bytes()).hexdigest())
+                name=names().texture(folder_path,model_name,suffix,signature,preferred)
+                destination=Path(folder_path)/(name if name.lower().endswith('.dds') else name+'.dds')
+                destination.parent.mkdir(parents=True,exist_ok=True)
                 if Path(row.source_path).resolve()!=destination.resolve():shutil.copy2(row.source_path,destination)
                 texture.name=name
             else:
