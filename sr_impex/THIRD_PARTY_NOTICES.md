@@ -36,8 +36,8 @@ See `resources/third_party_binaries.json` for the shipped binary hashes.
 | libg719_decode | da90ad8a676876c6c47889bcea6a753f9bbf7a73 | Original ITU-T reference-code notices in the supplied source archive |
 
 The matching source archives and upstream build instructions are available beside
-the add-on ZIP in **SR-ImpEx-third-party-sources-4.0.1.zip** on
-[GitHub Releases](https://github.com/Maxxxel/SR-ImpEx-for-Blender/releases/tag/v4.0.1).
+the add-on ZIP in **SR-ImpEx-third-party-sources-4.1.0.zip** on
+[GitHub Releases](https://github.com/Maxxxel/SR-ImpEx-for-Blender/releases/tag/v4.1.0).
 The manifest `tools/third_party_sources.json` records exact download URLs and hashes.
 The FFmpeg build configuration is supplied in vgmstream's
 `ext_libs/extra/ffmpeg_options.txt`; no GPL or nonfree FFmpeg switches are enabled

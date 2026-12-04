@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='sr-editor-install-') as folder:
     assert 'forge_python' not in sr_impex.MyAddonPreferences.bl_rna.properties
     assert not hasattr(bpy.types.WindowManager, 'sr_forge_auto_update')
     assert bpy.ops.drs.add_render.get_rna_type().identifier
+    assert bpy.ops.export_scene.sr_pak.get_rna_type().identifier
     assert bpy.ops.drs.check_model.get_rna_type().identifier
     assert bpy.ops.drs.select_model_issue.get_rna_type().identifier
     assert hasattr(bpy.context.window_manager,'bmg_authoring')

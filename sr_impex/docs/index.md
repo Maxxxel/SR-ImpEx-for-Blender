@@ -9,6 +9,7 @@ Download the add-on ZIP from [GitHub Releases](https://github.com/Maxxxel/SR-Imp
 - [Unit Guide](plugin/unit_creation_buide.md)
 - [Building Guide](plugin/building_creation_guide.md)
 - [Modules, Debris & Resources](plugin/external_resources_guide.md)
+- [PAK Export](plugin/pak_export_guide.md)
 - [Shading Recipes](plugin/advanced_shading_guide.md)
 - [Locator Guide](plugin/advanced_locators_guide.md)
 - [Animation Set Guide](plugin/advanced_abilities_guide.md)

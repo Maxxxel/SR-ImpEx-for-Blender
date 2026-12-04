@@ -6,6 +6,7 @@
 
 Create and edit BattleForge / Skylords Reborn models in Blender. Import and export
 DRS models, SKA animations, BMG buildings and BMS mesh states.
+Export a model and its resources together through **File > Export > BattleForge Package (.pak)**.
 
 ## V4
 
@@ -18,6 +19,7 @@ V4 supports Blender 4.5 LTS and 5.0 on Windows. The Offline Forge integration is
 - Building states, damage and debris tools, destruction XML editing, and
   export packages for modified external resources.
 - Model setup, model scaling and export validation.
+- Native PAK export with automatic internal folders for imported game models.
 
 The native Map Editor remains the final check for effects that Blender cannot
 reproduce exactly. See each artist guide for its preview limits.

@@ -217,6 +217,9 @@ Animated objects automatically play **Base Idle**. Other action types are greyed
 
 ## 8. Export
 
+For a single archive containing the model and its exported resources, use
+[File → Export → BattleForge Package (.pak)](pak_export_guide.md).
+
 1. Select a mesh belonging to the model.
 2. Open **File → Export → BattleForge Model (.drs)**.
 3. Choose a separate output folder and a filename such as `object_stone_block.drs`.

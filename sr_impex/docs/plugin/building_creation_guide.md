@@ -189,6 +189,9 @@ Existing module, decal and texture filenames are kept when editing a building.
 New buildings use `Module0`, `Module1`, etc., and a `_decal` resource. Shared
 textures are exported once. Different textures receive separate filenames.
 
+To bundle the building and its resources in one file, use
+[File → Export → BattleForge Package (.pak)](pak_export_guide.md).
+
 To edit debris, destruction XML or module resources, follow
 [Modules, Debris & Resources](external_resources_guide.md).
 

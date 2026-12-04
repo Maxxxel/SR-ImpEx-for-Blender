@@ -49,6 +49,7 @@ nav:
       - Unit Guide: plugin/unit_creation_buide.md
       - Building Guide: plugin/building_creation_guide.md
       - Modules, Debris & Resources: plugin/external_resources_guide.md
+      - PAK Export: plugin/pak_export_guide.md
       - Shading Recipes: plugin/advanced_shading_guide.md
       - Default Material Guide: plugin/material_artist_workflow.md
       - Locator Guide: plugin/advanced_locators_guide.md

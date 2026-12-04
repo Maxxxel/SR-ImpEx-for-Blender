@@ -29,6 +29,7 @@ from .blender import asset_preferences
 from .blender import model_check
 from .blender import model_size
 from .blender import external_resources
+from .blender import pak_export
 from .blender.editors import effect_set_editor
 from .blender.editors import bmg_state_editor, building_editor
 from .blender.editors import ska_editor
@@ -38,9 +39,9 @@ from .blender.editors import environment_cubemap_editor
 bl_info = {
     "name": "SR-ImpEx",
     "author": "Maxxxel",
-    "description": "Addon for importing and exporting Battleforge drs/bmg files.",
+    "description": "Import and export BattleForge models, animations, buildings and native PAK packages.",
     "blender": (4, 5, 0),
-    "version": (4, 0, 1),
+    "version": (4, 1, 0),
     "location": "File > Import",
     "warning": "",
     "category": "Import-Export",
@@ -1004,6 +1005,7 @@ def menu_func_export(self, _context):
     self.layout.operator(ExportBMGModel.bl_idname,text='BattleForge Building (.bmg)')
     self.layout.operator(ExportSKAFile.bl_idname,text='BattleForge Animation (.ska)')
     self.layout.operator('sr_bms.save',text='BattleForge Mesh States (.bms)')
+    self.layout.operator('export_scene.sr_pak',text='BattleForge Package (.pak)')
 
 
 def register():
@@ -1011,6 +1013,7 @@ def register():
     bpy.utils.register_class(ImportBFModel)
     bpy.utils.register_class(ExportDRSModel)
     bpy.utils.register_class(ExportBMGModel)
+    pak_export.register()
     bpy.utils.register_class(ExportSKAFile)
     bpy.utils.register_class(NewBFScene)
     model_check.register()
@@ -1042,6 +1045,7 @@ def unregister():
     bpy.utils.unregister_class(ImportBFModel)
     bpy.utils.unregister_class(ExportDRSModel)
     bpy.utils.unregister_class(ExportBMGModel)
+    pak_export.unregister()
     bpy.utils.unregister_class(ExportSKAFile)
     bpy.utils.unregister_class(NewBFScene)
     bpy.utils.unregister_class(DRS_PT_ModelSetup)
