@@ -77,6 +77,11 @@ To create damaged geometry, show **Intact**, click **Duplicate**, choose
 **Damaged**, and edit the copy. Its mesh data and collision shapes are independent.
 If no visible damage is needed, keep that Damaged copy unchanged.
 
+For animated buildings, keep the copied mesh's armature binding. If you made
+Intact and Damaged in separate `.blend` files, bring their meshes onto one
+compatible animation rig before adding them as states. Two bones both named
+`root` do not necessarily have the same imported bone ID.
+
 For a simple building, keep using cell `(0, 0)`: make **Intact**, duplicate it as
 **Damaged**, then remove or change parts of that copy. Add a **Destroyed** mesh
 only if something should remain visible, such as a ruined base.
@@ -194,6 +199,35 @@ To bundle the building and its resources in one file, use
 
 To edit debris, destruction XML or module resources, follow
 [Modules, Debris & Resources](external_resources_guide.md).
+
+### Export troubleshooting
+
+??? question "Building state joint root is missing from the shared armature"
+    One state's bone cannot be matched to the building's animation armature.
+    `root` is the bone named in this example; the same message can name another
+    bone. A visible `root` in the Outliner can still produce this error: the
+    plugin matches imported bones by their saved IDs, and uses the name when
+    that ID is absent. Separately imported or recreated rigs can therefore fail
+    to match despite showing the same names.
+
+    1. Save a copy of your `.blend` before changing the rig.
+    2. If you combined separately authored variants, check each mesh's
+       **Armature modifier → Object**. Prepare both variants on the intended
+       shared rig before using **From Selection**. Changing the modifier target
+       works only when the bone names, rest pose and weights are compatible;
+       otherwise transfer the weights and retarget the animation first.
+    3. For a new damaged variant, use **States → Intact → Duplicate → Damaged**,
+       then edit that copy while keeping its rig binding.
+
+    Keep imported bones and the plugin's hidden state rigs intact. Imported
+    buildings can intentionally have different bind rigs for their states.
+    Adding another `root` or renaming a bone does not restore its original ID.
+
+    If the error occurs on an existing building, try importing its original
+    `.bmg` into a fresh scene and exporting it unchanged. If that works, compare
+    your edited scene's rig assignments. If it also fails, report the error with
+    the source BMG, its referenced state files and your `.blend` so the state
+    mapping can be checked. The Outliner alone cannot identify the mismatch.
 
 ??? tip "Advanced: modular buildings and animations"
     Keep **Shared origin** enabled for sections modeled together at one building
