@@ -597,6 +597,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="5. Export">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#export-troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Export troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -1045,6 +1062,10 @@ or automatic damage behavior for them.</p>
 <p>To create damaged geometry, show <strong>Intact</strong>, click <strong>Duplicate</strong>, choose
 <strong>Damaged</strong>, and edit the copy. Its mesh data and collision shapes are independent.
 If no visible damage is needed, keep that Damaged copy unchanged.</p>
+<p>For animated buildings, keep the copied mesh's armature binding. If you made
+Intact and Damaged in separate <code>.blend</code> files, bring their meshes onto one
+compatible animation rig before adding them as states. Two bones both named
+<code>root</code> do not necessarily have the same imported bone ID.</p>
 <p>For a simple building, keep using cell <code>(0, 0)</code>: make <strong>Intact</strong>, duplicate it as
 <strong>Damaged</strong>, then remove or change parts of that copy. Add a <strong>Destroyed</strong> mesh
 only if something should remain visible, such as a ruined base.</p>
@@ -1173,6 +1194,34 @@ textures are exported once. Different textures receive separate filenames.</p>
 <a href="../pak_export_guide/">File → Export → BattleForge Package (.pak)</a>.</p>
 <p>To edit debris, destruction XML or module resources, follow
 <a href="../external_resources_guide/">Modules, Debris &amp; Resources</a>.</p>
+<h3 id="export-troubleshooting">Export troubleshooting<a class="headerlink" href="#export-troubleshooting" title="Permanent link">&para;</a></h3>
+<details class="question">
+<summary>Building state joint root is missing from the shared armature</summary>
+<p>One state's bone cannot be matched to the building's animation armature.
+<code>root</code> is the bone named in this example; the same message can name another
+bone. A visible <code>root</code> in the Outliner can still produce this error: the
+plugin matches imported bones by their saved IDs, and uses the name when
+that ID is absent. Separately imported or recreated rigs can therefore fail
+to match despite showing the same names.</p>
+<ol>
+<li>Save a copy of your <code>.blend</code> before changing the rig.</li>
+<li>If you combined separately authored variants, check each mesh's
+   <strong>Armature modifier → Object</strong>. Prepare both variants on the intended
+   shared rig before using <strong>From Selection</strong>. Changing the modifier target
+   works only when the bone names, rest pose and weights are compatible;
+   otherwise transfer the weights and retarget the animation first.</li>
+<li>For a new damaged variant, use <strong>States → Intact → Duplicate → Damaged</strong>,
+   then edit that copy while keeping its rig binding.</li>
+</ol>
+<p>Keep imported bones and the plugin's hidden state rigs intact. Imported
+buildings can intentionally have different bind rigs for their states.
+Adding another <code>root</code> or renaming a bone does not restore its original ID.</p>
+<p>If the error occurs on an existing building, try importing its original
+<code>.bmg</code> into a fresh scene and exporting it unchanged. If that works, compare
+your edited scene's rig assignments. If it also fails, report the error with
+the source BMG, its referenced state files and your <code>.blend</code> so the state
+mapping can be checked. The Outliner alone cannot identify the mismatch.</p>
+</details>
 <details class="tip">
 <summary>Advanced: modular buildings and animations</summary>
 <p>Keep <strong>Shared origin</strong> enabled for sections modeled together at one building
@@ -1240,7 +1289,7 @@ and <a href="../advanced_effects_guide/">Effects Guide</a>.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 4, 2026 17:14:27 UTC">December 4, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 5, 2026 16:48:25 UTC">December 5, 2026</span>
   </span>
 
     
