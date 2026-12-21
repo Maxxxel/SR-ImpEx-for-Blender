@@ -222,7 +222,8 @@ For a single archive containing the model and its exported resources, use
 
 1. Select a mesh belonging to the model.
 2. Open **File → Export → BattleForge Model (.drs)**.
-3. Choose a separate output folder and a filename such as `object_stone_block.drs`.
+3. Choose a separate output folder. You can keep the original filename or use
+   a new one such as `object_stone_block.drs`.
 4. Choose the matching **Model Type**:
 
     | Object | Without collision | With collision |
@@ -235,9 +236,12 @@ For a single archive containing the model and its exported resources, use
 6. Keep the other defaults and click **Export DRS**. **Advanced Export Options**
    contains texture mipmaps and mesh preparation settings.
 
-Check **Export Check** in the export window. Fix any errors before exporting:
-assign a DRS material, add missing UVs, or choose a Model Type that matches
-your skeleton and collision shapes. Items marked for review do not block export.
+If **Export Check** says the imported file is read only, select a different
+folder in the export window. Your object is still editable.
+
+Fix any remaining errors before exporting. You may need to assign a DRS material,
+add missing UVs or choose a Model Type that matches your skeleton and collision
+shapes. Items marked for review do not block export.
 
 Keep **External Resources → Local + Custom** if the object uses modules or custom
 effects. See [Modules, Debris & Resources](external_resources_guide.md) to edit and

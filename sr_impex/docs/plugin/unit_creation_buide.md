@@ -134,10 +134,16 @@ Follow the [Effect Set Guide](advanced_effects_guide.md) for the full steps.
 2. Run **Model Setup → Check Model** and fix its errors.
 3. Open **File → Export → BattleForge Model (.drs)** and choose **Unit**.
 4. Enable **Include Animation Files** to include the referenced clips.
-5. Fix any **Export Check** errors, then export to a separate output folder.
+5. Choose a separate folder, fix any **Export Check** errors and click **Export DRS**.
    If an included clip is missing, load it or restore its source file.
 6. Reimport the exported copy in a new scene. Check the whole animation and its loop.
 7. Test movement, attacks, attachments and effects in the Map Editor.
+
+!!! tip "The imported model file is read only"
+    You can edit and export the unit. SR-ImpEx protects the original `.drs`.
+    In the export window, choose a new folder and keep the filename.
+    For example, export `Original/unit_wrecker.drs` to `Export/unit_wrecker.drs`.
+    Nothing needs unlocking in Blender or Windows.
 
 [![Unit export with referenced animation files included](../assets/images/guides/editors/export-model.png)](../assets/images/guides/editors/export-model.png)
 

@@ -174,7 +174,8 @@ Use **Replay** when you want to restart them.
 ## 5. Export
 
 1. Save your working `.blend`.
-2. Open **File → Export → BattleForge Building (.bmg)** and choose a separate output folder.
+2. Open **File → Export → BattleForge Building (.bmg)**. Choose a folder
+   outside the original building folder. You can keep the filename.
 3. Keep **Advanced Export Options → Model Type** at **Automatic (Keep Imported Setup)**.
 4. Keep **External Resources → Local + Custom**. Include animation files if you changed animations.
 5. Reimport the exported copy, then test it in the Map Editor.
@@ -201,6 +202,12 @@ To edit debris, destruction XML or module resources, follow
 [Modules, Debris & Resources](external_resources_guide.md).
 
 ### Export troubleshooting
+
+??? question "The imported model file is read only"
+    Choose a new folder next to the original building folder. For example,
+    export `Original/tower.bmg` to `Export/tower.bmg`. SR-ImpEx protects the
+    whole source folder, including its state meshes and textures. Renaming
+    the BMG or creating a subfolder inside `Original` won't work.
 
 ??? question "Building state joint root is missing from the shared armature"
     One state's bone cannot be matched to the building's animation armature.
@@ -255,7 +262,9 @@ To edit debris, destruction XML or module resources, follow
        destination **State ID** and **FX reference**.
     6. Use **Check State Resources**. **Import DRS Preview** opens a referenced
        model for editing; export that DRS separately after changing it.
-    7. Open **File → Export → BattleForge Mesh States (.bms)** and keep the referenced DRS and FX assets available.
+    7. Open **File → Export → BattleForge Mesh States (.bms)**. For an imported
+       BMS, choose a different folder and keep the filename. Keep the referenced
+       DRS and FX assets available.
 
     [![Standalone BMS state resources and state-entry effect references](../assets/images/guides/editors/building-bms.png)](../assets/images/guides/editors/building-bms.png)
 
