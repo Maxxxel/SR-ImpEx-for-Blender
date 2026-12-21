@@ -8,6 +8,7 @@ from sr_impex.definitions.bmg_definitions import BMS
 from sr_impex.definitions.grid_definitions import SMeshState,StateTransition,StateBasedMeshSet
 from sr_impex.utilities.resource_container import snapshot,restore
 from sr_impex.utilities.asset_package import DEPENDENCY_ITEMS
+from sr_impex.utilities.export_naming import export_path_error
 
 
 class BMS_Row(bpy.types.PropertyGroup):
@@ -162,9 +163,9 @@ class BMS_OT_Save(bpy.types.Operator,ExportHelper):
     def execute(self,context):
         try:
             path=Path(self.filepath).with_suffix('.bms').resolve()
-            if any(p.name.lower()=='unpack' for p in path.parents):raise ValueError('Export outside unpacked game assets')
-            if context.scene.sr_bms.source_path and path==Path(context.scene.sr_bms.source_path).resolve():
-                raise ValueError('Export to a copy; the imported BMS is read only')
+            problem = export_path_error(path, context.scene.sr_bms.source_path)
+            if problem:
+                raise ValueError(problem)
             settings=context.scene.sr_bms;data=build_model(settings).to_bytes()
             BMS().read_bytes(data)
             import tempfile,shutil

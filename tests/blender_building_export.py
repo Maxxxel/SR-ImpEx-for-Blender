@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory() as temporary:
         export_building(bpy.context, source, root=root)
         raise AssertionError('Source overwrite was accepted')
     except ValueError as exc:
-        assert 'read only' in str(exc)
+        assert 'outside the unpacked game files' in str(exc) and 'keep the filename' in str(exc)
     assert source.read_bytes() == input_bytes
     print('GAME_SOURCE_READ_ONLY_OK', flush=True)
 

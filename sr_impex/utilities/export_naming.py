@@ -6,6 +6,23 @@ from pathlib import Path, PurePosixPath
 _CURRENT = ContextVar('sr_export_names', default=None)
 
 
+def export_path_error(filepath, source=None):
+    """Return one actionable message for a protected export destination."""
+    destination = Path(filepath).resolve()
+    if any(p.name.lower() == 'unpack' for p in destination.parents):
+        return 'Choose an export folder outside the unpacked game files. You can keep the filename.'
+    if not source:
+        return None
+    original = Path(source).resolve()
+    # Buildings also write state meshes and textures beside the main file.
+    if destination.suffix.lower() == '.bmg' and destination.is_relative_to(original.parent):
+        return 'Choose a folder outside the original building folder to protect its files. You can keep the filename.'
+    if destination == original:
+        kind = original.suffix[1:].upper()
+        return f'This would overwrite the original {kind}. Choose a different folder. You can keep the filename.'
+    return None
+
+
 def local_name(value):
     value = str(value).replace('\\', '/')
     if not value or value.startswith('/') or ':' in value or any(

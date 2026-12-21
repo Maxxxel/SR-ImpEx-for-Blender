@@ -1,7 +1,8 @@
 """On-demand export preflight. Draw only reads its report; no frame callbacks."""
 import math
-from pathlib import Path,PureWindowsPath
+from pathlib import PureWindowsPath
 import bpy
+from sr_impex.utilities.export_naming import export_path_error
 from .model_check import Issue,check_model,store_report
 
 
@@ -31,11 +32,10 @@ def check_export(context,root,model_type=None,include_skas=False,building=False,
     issues,meshes,triangles=check_model(root,model_type)
     def error(text):issues.append(Issue('ERROR',text))
     if context.mode not in ('OBJECT','POSE'):error('Return to Object Mode before exporting.')
-    if filepath and any(p.name.lower()=='unpack' for p in Path(filepath).resolve().parents):
-        error('Choose a separate export folder; unpacked source assets are read only.')
-    source=root.get('_bmg_source_path')
-    if filepath and source and Path(filepath).resolve()==Path(source).resolve():
-        error('Export to a copy; the imported model file is read only.')
+    if filepath:
+        problem = export_path_error(filepath, root.get('_bmg_source_path'))
+        if problem:
+            error(problem)
     scopes=[root,*root.children_recursive] if building else [root]
     legacy_debris=any(c.name.startswith(('Debris_Collection','Destruction_State_')) and
         any(o.type=='MESH' and not o.get('_sr_dependency_source') for o in c.all_objects) for c in root.children_recursive)

@@ -594,19 +594,12 @@ def export_building(context, filepath, root=None, **options):
     destination = Path(filepath).with_suffix('.bmg').resolve()
     from sr_impex.blender.export_validation import refresh_report
     issues=refresh_report(context,root,model_type=options.get('model_type','AUTO'),building=True,
-        include_skas=options.get('export_all_ska_actions',True),filepath=filepath)
+        include_skas=options.get('export_all_ska_actions',True),filepath=str(destination))
     errors=[i.message for i in issues if i.severity=='ERROR']
     if errors:raise ValueError(errors[0])
     if context.mode not in ('OBJECT', 'POSE'):
         raise ValueError('Leave Edit Mode before exporting a building')
-    if any(parent.name.lower() == 'unpack' for parent in destination.parents):
-        raise ValueError('Choose a separate export folder; unpacked source assets are read only')
     source_path = root.get(SOURCE_PATH)
-    if source_path:
-        source_folder = Path(source_path).resolve().parent
-        asset_root = next((p for p in source_folder.parents if p.name.lower() == 'unpack'), source_folder)
-        if destination.is_relative_to(asset_root):
-            raise ValueError("Choose a separate export folder; imported game assets are read only")
     grid = create_grid(root)
     from sr_impex.blender.building_placement import ensure as place_building
     place_building(root,grid)
