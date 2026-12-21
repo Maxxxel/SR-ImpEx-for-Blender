@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -57,7 +57,7 @@
     
       <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1273,7 +1273,8 @@ Keep your original foreign rig intact.</p>
 <ol>
 <li>Select a mesh belonging to the model.</li>
 <li>Open <strong>File → Export → BattleForge Model (.drs)</strong>.</li>
-<li>Choose a separate output folder and a filename such as <code>object_stone_block.drs</code>.</li>
+<li>Choose a separate output folder. You can keep the original filename or use
+   a new one such as <code>object_stone_block.drs</code>.</li>
 <li>
 <p>Choose the matching <strong>Model Type</strong>:</p>
 <table>
@@ -1305,9 +1306,11 @@ Keep your original foreign rig intact.</p>
 <li>Keep the other defaults and click <strong>Export DRS</strong>. <strong>Advanced Export Options</strong>
    contains texture mipmaps and mesh preparation settings.</li>
 </ol>
-<p>Check <strong>Export Check</strong> in the export window. Fix any errors before exporting:
-assign a DRS material, add missing UVs, or choose a Model Type that matches
-your skeleton and collision shapes. Items marked for review do not block export.</p>
+<p>If <strong>Export Check</strong> says the imported file is read only, select a different
+folder in the export window. Your object is still editable.</p>
+<p>Fix any remaining errors before exporting. You may need to assign a DRS material,
+add missing UVs or choose a Model Type that matches your skeleton and collision
+shapes. Items marked for review do not block export.</p>
 <p>Keep <strong>External Resources → Local + Custom</strong> if the object uses modules or custom
 effects. See <a href="../external_resources_guide/">Modules, Debris &amp; Resources</a> to edit and
 package those files.</p>
@@ -1385,7 +1388,7 @@ It does not force the game to choose a sharper level at a given distance.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 4, 2026 17:14:27 UTC">December 4, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 21, 2026 15:49:58 UTC">December 21, 2026</span>
   </span>
 
     

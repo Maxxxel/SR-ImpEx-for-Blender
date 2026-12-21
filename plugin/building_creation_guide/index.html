@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -57,7 +57,7 @@
     
       <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1174,7 +1174,8 @@ Use <strong>Replay</strong> when you want to restart them.</p>
 <h2 id="5-export">5. Export<a class="headerlink" href="#5-export" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Save your working <code>.blend</code>.</li>
-<li>Open <strong>File → Export → BattleForge Building (.bmg)</strong> and choose a separate output folder.</li>
+<li>Open <strong>File → Export → BattleForge Building (.bmg)</strong>. Choose a folder
+   outside the original building folder. You can keep the filename.</li>
 <li>Keep <strong>Advanced Export Options → Model Type</strong> at <strong>Automatic (Keep Imported Setup)</strong>.</li>
 <li>Keep <strong>External Resources → Local + Custom</strong>. Include animation files if you changed animations.</li>
 <li>Reimport the exported copy, then test it in the Map Editor.</li>
@@ -1195,6 +1196,13 @@ textures are exported once. Different textures receive separate filenames.</p>
 <p>To edit debris, destruction XML or module resources, follow
 <a href="../external_resources_guide/">Modules, Debris &amp; Resources</a>.</p>
 <h3 id="export-troubleshooting">Export troubleshooting<a class="headerlink" href="#export-troubleshooting" title="Permanent link">&para;</a></h3>
+<details class="question">
+<summary>The imported model file is read only</summary>
+<p>Choose a new folder next to the original building folder. For example,
+export <code>Original/tower.bmg</code> to <code>Export/tower.bmg</code>. SR-ImpEx protects the
+whole source folder, including its state meshes and textures. Renaming
+the BMG or creating a subfolder inside <code>Original</code> won't work.</p>
+</details>
 <details class="question">
 <summary>Building state joint root is missing from the shared armature</summary>
 <p>One state's bone cannot be matched to the building's animation armature.
@@ -1248,7 +1256,9 @@ resources in the external Effect Editor when they need different dimensions.</p>
    destination <strong>State ID</strong> and <strong>FX reference</strong>.</li>
 <li>Use <strong>Check State Resources</strong>. <strong>Import DRS Preview</strong> opens a referenced
    model for editing; export that DRS separately after changing it.</li>
-<li>Open <strong>File → Export → BattleForge Mesh States (.bms)</strong> and keep the referenced DRS and FX assets available.</li>
+<li>Open <strong>File → Export → BattleForge Mesh States (.bms)</strong>. For an imported
+   BMS, choose a different folder and keep the filename. Keep the referenced
+   DRS and FX assets available.</li>
 </ol>
 <p><a href="../../assets/images/guides/editors/building-bms.png"><img alt="Standalone BMS state resources and state-entry effect references" src="../../assets/images/guides/editors/building-bms.png" /></a></p>
 <p>Leave <strong>Advanced File Settings</strong> unchanged for an existing module. A BMS
@@ -1289,7 +1299,7 @@ and <a href="../advanced_effects_guide/">Effects Guide</a>.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 5, 2026 16:48:25 UTC">December 5, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 21, 2026 15:49:58 UTC">December 21, 2026</span>
   </span>
 
     
