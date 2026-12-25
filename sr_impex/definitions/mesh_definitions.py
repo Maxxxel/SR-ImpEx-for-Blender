@@ -14,13 +14,78 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from struct import calcsize, pack, unpack
-from typing import BinaryIO, List, Optional
+from typing import BinaryIO, Dict, List, Optional
 
 from sr_impex.definitions.base_types import (
     Vector3,
     Vector4,
     Face,
 )
+
+
+# Complete 29-bit engine vertex element table (BattleForge.exe vertex descriptor table).
+# Order matches exact wire layout used by CDspStaticMesh::LoadVertices & CDspVerticesGeneric.
+VERTEX_ELEMENTS = (
+    (0x00000010, 8, "<2f", "XY"),
+    (0x02000000, 4, "<2h", "XYShort"),
+    (0x00000001, 12, "<3f", "XYZ"),
+    (0x04000000, 16, "<4f", "XYZW"),
+    (0x00000002, 8, "<4h", "XYZWShort"),
+    (0x00000004, 4, "<4B", "BoneWeight"),
+    (0x00000008, 4, "<4B", "BoneIndices"),
+    (0x00000800, 12, "<3f", "Normal"),
+    (0x08000000, 8, "<4h", "NormalShort"),
+    (0x10000000, 4, "<4B", "NormalByte"),
+    (0x00004000, 4, "<f", "PSize"),
+    (0x00008000, 4, "<4B", "Diffuse"),
+    (0x00010000, 4, "<4B", "Specular"),
+    (0x00020000, 8, "<2f", "Tex1"),
+    (0x20000000, 4, "<2h", "Tex1Short"),
+    (0x40000000, 8, "<4h", "Tex1Short4D"),
+    (0x00040000, 8, "<2f", "Tex2"),
+    (0x00080000, 8, "<2f", "Tex3"),
+    (0x00100000, 8, "<2f", "Tex4"),
+    (0x00001000, 12, "<3f", "Tangent"),
+    (0x00000020, 8, "<4h", "TangentShort"),
+    (0x00000080, 4, "<4B", "TangentByte"),
+    (0x00002000, 12, "<3f", "Binormal"),
+    (0x00000040, 8, "<4h", "BinormalShort"),
+    (0x00000100, 4, "<4B", "BinormalByte"),
+    (0x00200000, 4, "<f", "1Scalar"),
+    (0x00400000, 8, "<2f", "2Scalars"),
+    (0x00800000, 12, "<3f", "3Scalars"),
+    (0x01000000, 16, "<4f", "4Scalars"),
+)
+
+VALID_VERTEX_BITMASK = 0
+for _bit, _, _, _ in VERTEX_ELEMENTS:
+    VALID_VERTEX_BITMASK |= _bit
+
+# All 13 engine vertex formats (12 CDspStaticMesh::LoadVertices fast paths + 0x20001 generic).
+KNOWN_VERTEX_FORMATS = {
+    0x00000001: 12,  # CDspSimpleVerticesBase (XYZ)
+    0x0000000C: 8,   # CDspSkinnedVerticesBase (BoneWeight + BoneIndices)
+    0x00000060: 16,  # CDspShortTangentVerticesBase (TangentShort + BinormalShort)
+    0x00000801: 24,  # CDspPosNrmVerticesBase (XYZ + Normal)
+    0x00003000: 24,  # CDspTangentVerticesBase (Tangent + Binormal)
+    0x00020001: 20,  # CDspVerticesGeneric (XYZ + Tex1)
+    0x00020801: 32,  # CDspStdVerticesBase (XYZ + Normal + Tex1)
+    0x00028001: 24,  # CDspStdColoredVerticesBase (XYZ + Diffuse + Tex1)
+    0x08024001: 32,  # CDspP3fN4sPsize1fT2fVerticesBase (XYZ + NormalShort + PSize + Tex1)
+    0x08028001: 32,  # CDspP3fN4sCT2fVerticesBase (XYZ + NormalShort + Diffuse + Tex1)
+    0x20008002: 16,  # CDspP4sCT2sVerticesBase (XYZWShort + Diffuse + Tex1Short)
+    0x20008801: 32,  # CDspP3fN3fCT2sVerticesBase (XYZ + Normal + Diffuse + Tex1Short)
+    0x2800C001: 32,  # CDspP3fN4sPsize1fCT2sVerticesBase (XYZ + NormalShort + PSize + Diffuse + Tex1Short)
+}
+
+
+def vertex_format_stride(revision: int) -> Optional[int]:
+    """Return byte stride for a valid BattleForge vertex bitmask, or None if invalid."""
+    if revision <= 0 or (revision & ~VALID_VERTEX_BITMASK):
+        return None
+    if revision in KNOWN_VERTEX_FORMATS:
+        return KNOWN_VERTEX_FORMATS[revision]
+    return sum(byte_size for bit, byte_size, _, _ in VERTEX_ELEMENTS if revision & bit)
 
 
 def unpack_data(file: BinaryIO, *formats: str):
@@ -64,6 +129,14 @@ class Vertex:
     raw_weights: Optional[List[int]] = field(default_factory=list)
     bone_indices: Optional[List[int]] = field(default_factory=list)
     diffuse: List[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    psize: float = 0.0
+    specular: List[int] = field(default_factory=list)
+    position_short: List[int] = field(default_factory=list)
+    normal_short: List[int] = field(default_factory=list)
+    texture_short: List[int] = field(default_factory=list)
+    tangent_short: List[int] = field(default_factory=list)
+    bitangent_short: List[int] = field(default_factory=list)
+    extra_elements: Dict[int, bytes] = field(default_factory=dict)
 
     def read(self, file: BinaryIO, revision: int) -> "Vertex":
         if revision == 133121:
@@ -87,7 +160,59 @@ class Vertex:
             self.position, self.texture = data[0], data[1]
             self.normal = [0.0, 0.0, 0.0]
         else:
-            raise ValueError(f"Unsupported DRS vertex format: {revision}")
+            if vertex_format_stride(revision) is None:
+                raise ValueError(f"Unsupported DRS vertex format: {revision}")
+            self.extra_elements = {}
+            for bit, byte_size, fmt, _ in VERTEX_ELEMENTS:
+                if not (revision & bit):
+                    continue
+                raw = file.read(byte_size)
+                if len(raw) != byte_size:
+                    raise EOFError(f"Truncated DRS vertex data for format 0x{revision:08X}")
+                if bit == 0x00000001:
+                    self.position = list(unpack(fmt, raw))
+                elif bit == 0x00000002:
+                    vals = list(unpack(fmt, raw))
+                    self.position_short = vals
+                    self.position = [vals[0] / 32767.0, vals[1] / 32767.0, vals[2] / 32767.0]
+                elif bit == 0x00000004:
+                    self.raw_weights = list(unpack(fmt, raw))
+                elif bit == 0x00000008:
+                    self.bone_indices = list(unpack(fmt, raw))
+                elif bit == 0x00000800:
+                    self.normal = list(unpack(fmt, raw))
+                elif bit == 0x08000000:
+                    vals = list(unpack(fmt, raw))
+                    self.normal_short = vals
+                    self.normal = [vals[0] / 32767.0, vals[1] / 32767.0, vals[2] / 32767.0]
+                elif bit == 0x00004000:
+                    self.psize = unpack(fmt, raw)[0]
+                elif bit == 0x00008000:
+                    self.diffuse = list(unpack(fmt, raw))
+                elif bit == 0x00010000:
+                    self.specular = list(unpack(fmt, raw))
+                elif bit == 0x00020000:
+                    self.texture = list(unpack(fmt, raw))
+                elif bit == 0x20000000:
+                    vals = list(unpack(fmt, raw))
+                    self.texture_short = vals
+                    self.texture = [vals[0] / 32767.0, vals[1] / 32767.0]
+                elif bit == 0x00001000:
+                    self.tangent = list(unpack(fmt, raw))
+                elif bit == 0x00000020:
+                    vals = list(unpack(fmt, raw))
+                    self.tangent_short = vals
+                    self.tangent = [vals[0] / 32767.0, vals[1] / 32767.0, vals[2] / 32767.0]
+                elif bit == 0x00002000:
+                    self.bitangent = list(unpack(fmt, raw))
+                elif bit == 0x00000040:
+                    vals = list(unpack(fmt, raw))
+                    self.bitangent_short = vals
+                    self.bitangent = [vals[0] / 32767.0, vals[1] / 32767.0, vals[2] / 32767.0]
+                else:
+                    self.extra_elements[bit] = raw
+            if (revision & (0x00000001 | 0x00000002 | 0x04000000)) and not self.normal:
+                self.normal = [0.0, 0.0, 0.0]
         return self
 
     def write(self, file: BinaryIO, revision: int) -> None:
@@ -112,24 +237,98 @@ class Vertex:
             file.write(pack("fff", *self.position))
             file.write(pack("ff", *self.texture))
         else:
-            raise ValueError(f"Unsupported DRS vertex format: {revision}")
+            if vertex_format_stride(revision) is None:
+                raise ValueError(f"Unsupported DRS vertex format: {revision}")
+            for bit, byte_size, fmt, _ in VERTEX_ELEMENTS:
+                if not (revision & bit):
+                    continue
+                if bit == 0x00000001:
+                    file.write(pack(fmt, *self.position))
+                elif bit == 0x00000002:
+                    vals = self.position_short if len(self.position_short) == 4 else [
+                        max(-32768, min(32767, round(v * 32767))) for v in (*self.position[:3], 1.0)
+                    ]
+                    file.write(pack(fmt, *vals))
+                elif bit == 0x00000004:
+                    file.write(pack(fmt, *self.raw_weights))
+                elif bit == 0x00000008:
+                    file.write(pack(fmt, *self.bone_indices))
+                elif bit == 0x00000800:
+                    file.write(pack(fmt, *self.normal))
+                elif bit == 0x08000000:
+                    vals = self.normal_short if len(self.normal_short) == 4 else [
+                        max(-32768, min(32767, round(v * 32767))) for v in (*self.normal[:3], 0.0)
+                    ]
+                    file.write(pack(fmt, *vals))
+                elif bit == 0x00004000:
+                    file.write(pack(fmt, self.psize))
+                elif bit == 0x00008000:
+                    file.write(pack(fmt, *self.diffuse))
+                elif bit == 0x00010000:
+                    vals = self.specular if len(self.specular) == 4 else [0, 0, 0, 0]
+                    file.write(pack(fmt, *vals))
+                elif bit == 0x00020000:
+                    file.write(pack(fmt, *self.texture))
+                elif bit == 0x20000000:
+                    vals = self.texture_short if len(self.texture_short) == 2 else [
+                        max(-32768, min(32767, round(v * 32767))) for v in self.texture[:2]
+                    ]
+                    file.write(pack(fmt, *vals))
+                elif bit == 0x00001000:
+                    file.write(pack(fmt, *self.tangent))
+                elif bit == 0x00000020:
+                    vals = self.tangent_short if len(self.tangent_short) == 4 else [
+                        max(-32768, min(32767, round(v * 32767))) for v in (*self.tangent[:3], 0.0)
+                    ]
+                    file.write(pack(fmt, *vals))
+                elif bit == 0x00002000:
+                    file.write(pack(fmt, *self.bitangent))
+                elif bit == 0x00000040:
+                    vals = self.bitangent_short if len(self.bitangent_short) == 4 else [
+                        max(-32768, min(32767, round(v * 32767))) for v in (*self.bitangent[:3], 0.0)
+                    ]
+                    file.write(pack(fmt, *vals))
+                else:
+                    raw = self.extra_elements.get(bit)
+                    if raw is None or len(raw) != byte_size:
+                        raise ValueError(f"Missing {byte_size}-byte vertex element 0x{bit:08X}")
+                    file.write(raw)
 
-    def size(self) -> int:
-        if self.position:
-            return 12
-        if self.normal:
-            return 12
-        if self.texture:
-            return 8
-        if self.tangent:
-            return 12
-        if self.bitangent:
-            return 12
+    def size(self, revision: Optional[int] = None) -> int:
+        if revision is not None:
+            stride = vertex_format_stride(revision)
+            if stride is None:
+                raise ValueError(f"Unsupported DRS vertex format: {revision}")
+            return stride
+        total = 0
+        if self.position_short:
+            total += 8
+        elif self.position:
+            total += 12
+        if self.normal_short:
+            total += 8
+        elif self.normal:
+            total += 12
+        if self.texture_short:
+            total += 4
+        elif self.texture:
+            total += 8
+        if self.tangent_short:
+            total += 8
+        elif self.tangent:
+            total += 12
+        if self.bitangent_short:
+            total += 8
+        elif self.bitangent:
+            total += 12
         if self.raw_weights:
-            return 4
+            total += 4
         if self.bone_indices:
-            return 4
-        return 0
+            total += 4
+        if self.specular:
+            total += 4
+        total += sum(len(raw) for raw in self.extra_elements.values())
+        return total
 
     def __repr__(self) -> str:
         return (
@@ -166,21 +365,39 @@ class CGeoMesh:
     vertices: List[Vector4] = field(default_factory=list)
 
     def read(self, file: BinaryIO) -> "CGeoMesh":
-        self.magic, self.index_count = unpack("ii", file.read(8))
+        header = file.read(8)
+        if len(header) != 8:
+            raise EOFError("Truncated CGeoMesh header")
+        self.magic, self.index_count = unpack("<ii", header)
+        if self.magic != 1:
+            raise ValueError(f"Unsupported CGeoMesh version {self.magic}; expected 1")
         if self.index_count < 0 or self.index_count % 3:
             raise ValueError(f"CGeoMesh index count must be a non-negative multiple of 3, got {self.index_count}")
         self.faces = [Face().read(file) for _ in range(self.index_count // 3)]
-        self.vertex_count = unpack("i", file.read(4))[0]
+        vc_raw = file.read(4)
+        if len(vc_raw) != 4:
+            raise EOFError("Truncated CGeoMesh vertex count")
+        self.vertex_count = unpack("<i", vc_raw)[0]
+        if self.vertex_count < 0:
+            raise ValueError(f"CGeoMesh vertex count must be non-negative, got {self.vertex_count}")
+        self.vertices = []
         for _ in range(self.vertex_count):
-            x, y, z, w = unpack("4f", file.read(16))
+            raw = file.read(16)
+            if len(raw) != 16:
+                raise EOFError("Truncated CGeoMesh vertex data")
+            x, y, z, w = unpack("<4f", raw)
             self.vertices.append(Vector4(x, y, z, w))
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("ii", self.magic, self.index_count))
+        if self.magic != 1:
+            raise ValueError(f"Unsupported CGeoMesh version {self.magic}; expected 1")
+        self.index_count = len(self.faces) * 3
+        self.vertex_count = len(self.vertices)
+        file.write(pack("<ii", self.magic, self.index_count))
         for face in self.faces:
             face.write(file)
-        file.write(pack("i", self.vertex_count))
+        file.write(pack("<i", self.vertex_count))
         for vertex in self.vertices:
             vertex.write(file)
 
@@ -195,9 +412,11 @@ class MeshData:
     vertices: List[Vertex] = field(default_factory=list)
 
     def read(self, file: BinaryIO, vertex_count: int) -> "MeshData":
-        self.revision, self.vertex_size = unpack("ii", file.read(8))
-        expected_sizes = {133121: 32, 12288: 24, 2049: 24, 12: 8, 163841: 24, 131073: 20}
-        expected = expected_sizes.get(self.revision)
+        header = file.read(8)
+        if len(header) != 8:
+            raise EOFError("Truncated DRS vertex stream header")
+        self.revision, self.vertex_size = unpack("<ii", header)
+        expected = vertex_format_stride(self.revision)
         if expected is None:
             raise ValueError(f"Unsupported DRS vertex format: {self.revision}")
         if self.vertex_size != expected:
@@ -781,6 +1000,8 @@ class BattleforgeMesh:
             size += self.textures.size()
             size += self.refraction.size()
             size += self.materials.size()
+        else:
+            raise TypeError(f"Unknown MaterialParameters {self.material_parameters}")
 
         return size
 
@@ -805,6 +1026,33 @@ class CDspMeshFile:
             Vector4(0, 0, 1, 1),
         ]
     )
+
+    @property
+    def point0(self) -> Vector4:
+        """Projection anchor Point0 (CDspMeshFile::GetPoint0, decal XZ origin)."""
+        return self.some_points[0]
+
+    @point0.setter
+    def point0(self, value: Vector4) -> None:
+        self.some_points[0] = value
+
+    @property
+    def point_u(self) -> Vector4:
+        """Projection anchor PointU (CDspMeshFile::GetPointU)."""
+        return self.some_points[1]
+
+    @point_u.setter
+    def point_u(self, value: Vector4) -> None:
+        self.some_points[1] = value
+
+    @property
+    def point_v(self) -> Vector4:
+        """Projection anchor PointV (CDspMeshFile::GetPointV)."""
+        return self.some_points[2]
+
+    @point_v.setter
+    def point_v(self, value: Vector4) -> None:
+        self.some_points[2] = value
 
     def read(self, file: BinaryIO) -> "CDspMeshFile":
         first = unpack("i", file.read(4))[0]

@@ -48,11 +48,13 @@ class StringStaticTrack:
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.value.encode("utf-8")
+        self.length = len(raw)
         file.write(pack("I", self.length))
-        file.write(self.value.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 4 + self.length
+        return 4 + len(self.value.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -308,20 +310,34 @@ class NodeLink:
         return self
 
     def write(self, file: BinaryIO) -> None:
+        parent_raw = self.parent.encode("utf-8")
+        slot_raw = self.slot.encode("utf-8")
+        dest_raw = self.destination_slot.encode("utf-8")
+        self.parent_length = len(parent_raw)
+        self.slot_length = len(slot_raw)
+        self.destination_slot_length = len(dest_raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.parent_length))
-        file.write(self.parent.encode("utf-8"))
+        file.write(parent_raw)
         file.write(pack("I", self.slot_length))
-        file.write(self.slot.encode("utf-8"))
+        file.write(slot_raw)
         file.write(pack("I", self.destination_slot_length))
-        file.write(self.destination_slot.encode("utf-8"))
+        file.write(dest_raw)
         file.write(pack("IIIII", self.world, self.node, self.floor, self.aim, self.span))
         if self.version > 2:
             file.write(pack("I", self.locator))
 
     def size(self) -> int:
-        size = 4 + 4 + 4 + self.parent_length + 4 + self.slot_length + 4 + self.destination_slot_length + 20
+        size = (
+            12
+            + len(self.parent.encode("utf-8"))
+            + 4
+            + len(self.slot.encode("utf-8"))
+            + 4
+            + len(self.destination_slot.encode("utf-8"))
+            + 20
+        )
         if self.version > 2:
             size += 4
         return size
@@ -346,6 +362,11 @@ class Element:
 
     def read(self, file: BinaryIO, parent: "Element", ignores: List[int], depth: int) -> "Element":
         self.node_link = NodeLink().read(file)
+        # Some older EA FXB assets (e.g. effect_test_tornado2.fxb) emit a MAT
+        # override block between NodeLink and the element start marker.
+        pre_materials: List[MaterialBlock] = []
+        while unpack("<I", file.peek(4))[0] == 0xF84D4154:
+            pre_materials.append(MaterialBlock().read(file))
         start_element_header = unpack("I", file.read(4))[0]
         assert start_element_header == self.start_element_header, f"Invalid start element header: {start_element_header}"
         (self.version,) = unpack("I", file.read(4))
@@ -372,7 +393,7 @@ class Element:
 
         # F8575767 separates parameter sections; it is not a track count.
         # Material nodes insert MAT between their two parameter separators.
-        self.static_tracks, self.tracks, self.materials = [], [], []
+        self.static_tracks, self.tracks, self.materials = [], [], pre_materials
         while True:
             current_header = unpack('<I', file.peek(4))[0]
             if current_header == Track.start_track_header:
@@ -465,16 +486,24 @@ class StaticDecal(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        color_raw = self.color_texture.encode("utf-8")
+        self.color_texture_length = len(color_raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.color_texture_length))
-        file.write(self.color_texture.encode("utf-8"))
+        file.write(color_raw)
         if self.version == 2:
+            normal_raw = self.normal_texture.encode("utf-8")
+            self.normal_texture_length = len(normal_raw)
             file.write(pack("I", self.normal_texture_length))
-            file.write(self.normal_texture.encode("utf-8"))
+            file.write(normal_raw)
 
     def size(self) -> int:
-        return 12 + self.color_texture_length + (8 + self.normal_texture_length if self.version == 2 else 0)
+        return (
+            12
+            + len(self.color_texture.encode("utf-8"))
+            + (4 + len(self.normal_texture.encode("utf-8")) if self.version == 2 else 0)
+        )
 
 
 @dataclass(eq=False, repr=False)
@@ -494,13 +523,15 @@ class Sound(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.sound_file.encode("utf-8")
+        self.sound_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.sound_file_length))
-        file.write(self.sound_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.sound_file_length
+        return 12 + len(self.sound_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -568,14 +599,16 @@ class Emitter(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.emitter_file.encode("utf-8")
+        self.emitter_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.emitter_file_length))
-        file.write(self.emitter_file.encode("utf-8"))
+        file.write(raw)
         file.write(pack("I", self.particle_count))
 
     def size(self) -> int:
-        return 16 + self.emitter_file_length
+        return 16 + len(self.emitter_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -615,13 +648,15 @@ class EffectMesh(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.mesh_file.encode("utf-8")
+        self.mesh_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.mesh_file_length))
-        file.write(self.mesh_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.mesh_file_length
+        return 12 + len(self.mesh_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -645,15 +680,17 @@ class Effect(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.effect_file.encode("utf-8")
+        self.effect_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.effect_file_length))
-        file.write(self.effect_file.encode("utf-8"))
+        file.write(raw)
         file.write(pack("I", self.embedded))
         file.write(pack("f", self.length))
 
     def size(self) -> int:
-        return 20 + self.effect_file_length
+        return 20 + len(self.effect_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -673,13 +710,15 @@ class Trail(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.trail_file.encode("utf-8")
+        self.trail_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.trail_file_length))
-        file.write(self.trail_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.trail_file_length
+        return 12 + len(self.trail_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -719,13 +758,15 @@ class Physic(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.physic_file.encode("utf-8")
+        self.physic_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.physic_file_length))
-        file.write(self.physic_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.physic_file_length
+        return 12 + len(self.physic_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -745,13 +786,15 @@ class Decal(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.decal_file.encode("utf-8")
+        self.decal_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.decal_file_length))
-        file.write(self.decal_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.decal_file_length
+        return 12 + len(self.decal_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -816,15 +859,19 @@ class AnimatedMesh(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        mesh_raw = self.mesh_file.encode("utf-8")
+        anim_raw = self.animation_file.encode("utf-8")
+        self.mesh_file_length = len(mesh_raw)
+        self.animation_file_length = len(anim_raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.mesh_file_length))
-        file.write(self.mesh_file.encode("utf-8"))
+        file.write(mesh_raw)
         file.write(pack("I", self.animation_file_length))
-        file.write(self.animation_file.encode("utf-8"))
+        file.write(anim_raw)
 
     def size(self) -> int:
-        return 12 + self.mesh_file_length + 4 + self.animation_file_length
+        return 16 + len(self.mesh_file.encode("utf-8")) + len(self.animation_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -844,13 +891,15 @@ class MeshMaterial(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.mesh_material_file.encode("utf-8")
+        self.mesh_material_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.mesh_material_file_length))
-        file.write(self.mesh_material_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.mesh_material_file_length
+        return 12 + len(self.mesh_material_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -870,13 +919,15 @@ class WaterDecal(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.decal_file.encode("utf-8")
+        self.decal_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.decal_file_length))
-        file.write(self.decal_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.decal_file_length
+        return 12 + len(self.decal_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -896,13 +947,15 @@ class SfpSystem(Element):
         return self
 
     def write(self, file: BinaryIO) -> None:
+        raw = self.system_file.encode("utf-8")
+        self.system_file_length = len(raw)
         file.write(pack("I", self.header))
         file.write(pack("I", self.version))
         file.write(pack("I", self.system_file_length))
-        file.write(self.system_file.encode("utf-8"))
+        file.write(raw)
 
     def size(self) -> int:
-        return 12 + self.system_file_length
+        return 12 + len(self.system_file.encode("utf-8"))
 
 
 @dataclass(eq=False, repr=False)
@@ -1083,12 +1136,16 @@ class FxMaster:
     def write(self, file: BinaryIO) -> None:
         if self.special_effect.children:
             raise ValueError('FX tree authoring is not supported; preserve the original FxMaster payload')
+        name_raw = self.name.encode("utf-8")
+        setup_raw = self.setup_file_name.encode("utf-8")
+        self.name_length = len(name_raw)
+        self.setup_file_name_length = len(setup_raw)
         file.write(pack("III", self.version, self.magic, self.revision))
         file.write(pack("I", self.name_length))
-        file.write(self.name.encode("utf-8"))
+        file.write(name_raw)
         file.write(pack("f", self.length))
         file.write(pack("I", self.setup_file_name_length))
-        file.write(self.setup_file_name.encode("utf-8"))
+        file.write(setup_raw)
         file.write(pack("ii", self.setup_source_id, self.setup_target_id))
         if self.revision > 1:
             file.write(pack("f", self.play_length))
@@ -1104,7 +1161,7 @@ class FxMaster:
         # Elements currently omitted; implement when writing FX trees is needed.
 
     def size(self) -> int:
-        size = (12 + 4 + self.name_length + 4 + 4 + self.setup_file_name_length + 8
+        size = (12 + 4 + len(self.name.encode("utf-8")) + 4 + 4 + len(self.setup_file_name.encode("utf-8")) + 8
                 + (4 if self.revision > 1 else 0) + 8 + len(_node_text(self.skeleton_file))
                 + len(_node_text(self.animation_file)) + 8 + 4 + 4)
         for static_track in self.static_tracks:

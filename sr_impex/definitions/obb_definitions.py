@@ -101,11 +101,13 @@ class CGeoOBBTree:
             return self
         self.matrix_count=unpack('<I',file.read(4))[0]
         self.obb_nodes = [OBBNode().read(file) for _ in range(self.matrix_count)]
-        self.triangle_count = unpack("i", file.read(4))[0]
+        self.triangle_count = unpack("<I", file.read(4))[0]
         self.faces = [Face().read(file) for _ in range(self.triangle_count)]
         return self
 
     def write(self, file: BinaryIO) -> None:
+        if self.magic != 1845540702:
+            raise ValueError(f'Unsupported OBB tree signature: {self.magic:08X}')
         if self.version in (1,2):
             if not hasattr(self,'_legacy_snapshot') or self._snapshot()!=self._legacy_snapshot:
                 raise ValueError('Changed legacy OBB data must be exported as version 3')
@@ -115,10 +117,10 @@ class CGeoOBBTree:
             return
         if self.version!=3:raise ValueError(f'Unsupported OBB tree version {self.version}')
         self.matrix_count=len(self.obb_nodes);self.triangle_count=len(self.faces)
-        file.write(pack("iii", self.magic, self.version, self.matrix_count))
+        file.write(pack("<3I", self.magic, self.version, self.matrix_count))
         for obb_node in self.obb_nodes:
             obb_node.write(file)
-        file.write(pack("i", self.triangle_count))
+        file.write(pack("<I", self.triangle_count))
         for face in self.faces:
             face.write(file)
 

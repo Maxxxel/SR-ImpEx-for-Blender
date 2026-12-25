@@ -830,11 +830,13 @@ class AnimationTimings:
     struct_v3: StructV3 = field(default_factory=StructV3)
 
     def read(self, file: BinaryIO) -> "AnimationTimings":
-        self.magic = unpack("i", file.read(4))[0]
-        self.version = unpack("h", file.read(2))[0]
+        self.magic = unpack("<i", file.read(4))[0]
+        if self.magic != 1650881127:
+            raise ValueError(f"Invalid AnimationTimings magic: {self.magic}")
+        self.version = unpack("<h", file.read(2))[0]
         if self.version not in (1, 2, 3, 4):
             raise ValueError(f"Unsupported AnimationTimings version: {self.version}")
-        self.animation_timing_count = unpack("H", file.read(2))[0]
+        self.animation_timing_count = unpack("<H", file.read(2))[0]
         self.animation_timings = [
             AnimationTiming().read(file, self.version)
             for _ in range(self.animation_timing_count)
@@ -844,12 +846,14 @@ class AnimationTimings:
 
     def write(self, file: BinaryIO):
         """Writes the AnimationTimings to the buffer"""
+        if self.magic != 1650881127:
+            raise ValueError(f"Invalid AnimationTimings magic: {self.magic}")
         if self.version not in (1, 2, 3, 4):
             raise ValueError(f"Unsupported AnimationTimings version: {self.version}")
         self.animation_timing_count = len(self.animation_timings)
-        file.write(pack("i", self.magic))
-        file.write(pack("h", self.version))
-        file.write(pack("H", self.animation_timing_count))
+        file.write(pack("<i", self.magic))
+        file.write(pack("<h", self.version))
+        file.write(pack("<H", self.animation_timing_count))
         for animation_timing in self.animation_timings:
             animation_timing.write(file, self.version)
         if self.version >= 3:

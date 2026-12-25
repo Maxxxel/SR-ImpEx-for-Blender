@@ -222,12 +222,20 @@ class CSkSkinInfo:
     vertex_data: List[VertexData] = field(default_factory=list)
 
     def read(self, file: BinaryIO) -> "CSkSkinInfo":
-        self.version, self.vertex_count = unpack("ii", file.read(8))
+        header = file.read(8)
+        if len(header) != 8:
+            raise EOFError("Truncated CSkSkinInfo header")
+        self.version, self.vertex_count = unpack("<II", header)
+        if self.version != 1:
+            raise ValueError(f"Unsupported CSkSkinInfo version {self.version}; expected 1")
         self.vertex_data = [VertexData().read(file) for _ in range(self.vertex_count)]
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("ii", self.version, self.vertex_count))
+        if self.version != 1:
+            raise ValueError(f"Unsupported CSkSkinInfo version {self.version}; expected 1")
+        self.vertex_count = len(self.vertex_data)
+        file.write(pack("<II", self.version, self.vertex_count))
         for vertex in self.vertex_data:
             vertex.write(file)
 
@@ -238,18 +246,26 @@ class CSkSkinInfo:
 @dataclass(eq=False, repr=False)
 class JointGroup:
     joint_count: int = 0
-    joints: List[int] = field(default_factory=list)  # short
+    joints: List[int] = field(default_factory=list)  # uint16 (engine unsigned short)
 
     def read(self, file: BinaryIO) -> "JointGroup":
-        self.joint_count = unpack("i", file.read(4))[0]
-        for _ in range(self.joint_count):
-            self.joints.append(unpack("h", file.read(2))[0])
+        raw_count = file.read(4)
+        if len(raw_count) != 4:
+            raise EOFError("Truncated JointGroup count")
+        self.joint_count = unpack("<I", raw_count)[0]
+        raw_joints = file.read(2 * self.joint_count)
+        if len(raw_joints) != 2 * self.joint_count:
+            raise EOFError("Truncated JointGroup joint indices")
+        self.joints = list(unpack(f"<{self.joint_count}H", raw_joints))
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("i", self.joint_count))
-        for joint in self.joints:
-            file.write(pack("h", joint))
+        self.joint_count = len(self.joints)
+        if any(not (0 <= joint <= 0xFFFF) for joint in self.joints):
+            raise ValueError("JointGroup indices must be unsigned 16-bit integers (0..65535)")
+        file.write(pack("<I", self.joint_count))
+        if self.joints:
+            file.write(pack(f"<{self.joint_count}H", *self.joints))
 
     def size(self) -> int:
         return 4 + 2 * len(self.joints)
@@ -262,15 +278,22 @@ class CDspJointMap:
     joint_groups: List[JointGroup] = field(default_factory=list)
 
     def read(self, file: BinaryIO) -> "CDspJointMap":
-        self.version = unpack("i", file.read(4))[0]
-        self.joint_group_count = unpack("i", file.read(4))[0]
+        header = file.read(8)
+        if len(header) != 8:
+            raise EOFError("Truncated CDspJointMap header")
+        self.version, self.joint_group_count = unpack("<II", header)
+        if self.version != 1:
+            raise ValueError(f"Unsupported CDspJointMap version {self.version}; expected 1")
         self.joint_groups = [
             JointGroup().read(file) for _ in range(self.joint_group_count)
         ]
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("ii", self.version, self.joint_group_count))
+        if self.version != 1:
+            raise ValueError(f"Unsupported CDspJointMap version {self.version}; expected 1")
+        self.joint_group_count = len(self.joint_groups)
+        file.write(pack("<II", self.version, self.joint_group_count))
         for joint_group in self.joint_groups:
             joint_group.write(file)
 

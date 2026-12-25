@@ -2734,9 +2734,14 @@ def load_drs(
     persist_effect_blob_on_collection(source_collection, drs_file)
     if drs_file.drw_resource_meta is not None:
         meta = drs_file.drw_resource_meta
-        source_collection[RESOURCE_META] = json.dumps({
+        meta_blob = {
             "version": meta.version, "resource_class": meta.resource_class, "identifier": meta.hash,
-        })
+        }
+        if meta._opaque_raw is not None:
+            meta_blob["raw_hex"] = meta._opaque_raw.hex()
+        if meta._trailing_bytes:
+            meta_blob["trailing_hex"] = meta._trailing_bytes.hex()
+        source_collection[RESOURCE_META] = json.dumps(meta_blob)
 
     armature_object, bone_list = setup_armature(source_collection, drs_file)
 
@@ -3637,9 +3642,11 @@ def create_mesh(
                     weight_sum += group.weight
                     influence_count += 1
                     bone_name = mesh.vertex_groups[group.group].name
-                    local_index = group.group
-                    # We need to use local_index and bone_name and map them into the JointMap
-                    if bone_name not in per_mesh_bone_data:
+                    # Compact local indices (0..N-1) so unused vertex groups cannot
+                    # leave -1 gaps or overflow JointGroup.joints.
+                    local_index = per_mesh_bone_data.get(bone_name)
+                    if local_index is None:
+                        local_index = len(per_mesh_bone_data) - 1  # excludes "root_ref"
                         per_mesh_bone_data[bone_name] = local_index
                     weights.append(weight)
                     bone_indices.append(local_index)
@@ -4940,18 +4947,20 @@ def update_mesh_file_root_reference(
         # Check if the bone data is valid
         if not per_mesh_bone_data:
             continue
-        # Get the SkinningMeshData
-        skinning_mesh_data = mesh.mesh_data[2]
+        # Get the SkinningMeshData (revision 12), regardless of stream slot index
+        skinning_mesh_data = next(
+            (stream for stream in mesh.mesh_data if stream.revision == 12),
+            None,
+        )
+        if skinning_mesh_data is None:
+            continue
+        root_ref = per_mesh_bone_data["root_ref"]
         for vertex in skinning_mesh_data.vertices:
-            # Check the 2nd, 3rd and 4th bone index for -1
             if not vertex.bone_indices:
                 continue
-            if vertex.bone_indices[1] == -1:
-                vertex.bone_indices[1] = per_mesh_bone_data["root_ref"]
-            if vertex.bone_indices[2] == -1:
-                vertex.bone_indices[2] = per_mesh_bone_data["root_ref"]
-            if vertex.bone_indices[3] == -1:
-                vertex.bone_indices[3] = per_mesh_bone_data["root_ref"]
+            for slot in range(min(4, len(vertex.bone_indices))):
+                if vertex.bone_indices[slot] == -1:
+                    vertex.bone_indices[slot] = root_ref
     return cdsp_mesh_file
 
 
@@ -5411,6 +5420,10 @@ def _save_drs_content(
                 new_drs_file.drw_resource_meta.version = int(meta["version"])
                 new_drs_file.drw_resource_meta.resource_class = int(meta["resource_class"])
                 new_drs_file.drw_resource_meta.hash = meta["identifier"]
+                if "raw_hex" in meta:
+                    new_drs_file.drw_resource_meta._opaque_raw = bytes.fromhex(meta["raw_hex"])
+                if "trailing_hex" in meta:
+                    new_drs_file.drw_resource_meta._trailing_bytes = bytes.fromhex(meta["trailing_hex"])
             new_drs_file.push_node_infos(
                 "DrwResourceMeta", new_drs_file.drw_resource_meta
             )
