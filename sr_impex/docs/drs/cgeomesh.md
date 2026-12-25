@@ -19,10 +19,10 @@ This block itself contains **only indices and vertices (Vector4)**. UVs, normals
 
 | Field          | Type            | Default | Description |
 |----------------|-----------------|---------|-------------|
-| `magic`        | `int32`         | `1`     | Constant identifier inside the block **(not** the `NodeInformation.magic`) |
-| `index_count`  | `int32`         | `0`     | Number of face indices (`#faces * 3`), not a 16-bit total |
+| `magic`        | `uint32`        | `1`     | Block version (`1` required by engine; **not** `NodeInformation.magic`) |
+| `index_count`  | `uint32`        | `0`     | Number of face indices (`#faces * 3`), not a 16-bit total |
 | `faces`        | `List[Face]`    | –       | Triangles (see [Face](../drs/common.md#face-struct), 3 × `ushort` indices) |
-| `vertex_count` | `int32`         | –       | Number of vertices |
+| `vertex_count` | `uint32`        | –       | Number of vertices |
 | `vertices`     | `List[Vector4]` | –       | See [Vector4 / Vertex4](../drs/common.md#vertex-struct), typically `w = 1.0` |
 
 > For the node’s class tagging in the container, see **Glossary → MagicValues → `CGeoMesh`** (this is `NodeInformation.magic`, not the `magic` field above).
@@ -72,9 +72,13 @@ Count fields are separate 32-bit values. No 21,845-triangle limit follows from s
 
 ---
 
-## Known Variants / Game Differences
+## Known Variants / Child Paths
 
-- None
+In `CDrwResource`, a root `CGeoMesh` node can also have child `CGeoMesh` payloads:
+- `CGeoMesh/collisionShape` — collision triangle mesh (`CDrwResource::GetCollisionMesh()`).
+- `CGeoMesh/occlusionShape` — occlusion triangle mesh (`CDrwResource::GetOcclusionMesh()`).
+
+Child `CGeoMesh` payloads never overwrite the root `CGeoMesh` block.
 
 ---
 

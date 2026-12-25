@@ -48,7 +48,8 @@ None — zero-size marker; no runtime data or traversal costs.
 
 - **Header / Nodes:** How classes are linked → [Header → NodeInformation](../drs/header.md#nodeinformation).  
 - **Write order contexts:** Appears in *StaticObjectCollision* and *AnimatedObjectCollision* pipelines before OBBTree or Mesh.  
-- **Magic value:** `CGeoPrimitiveContainer = 1396683476 (0x5342C5D4)`. See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Magic value:** `CGeoPrimitiveContainer = 1396683476 (0x533FB2D4)`. See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Child payload:** In the DRS node tree, `CGeoPrimitiveContainer` is linked as the parent of its primitive [collisionShape](./collisionshape.md) child (`CGeoPrimitiveContainer/collisionShape`).
 
 ---
 

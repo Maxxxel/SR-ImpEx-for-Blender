@@ -13,9 +13,9 @@ Maps **local bone indices** used within a mesh (`CDspMeshFile`) to the **global 
 
 | Field               | Type                | Description                                                                       |
 | :------------------ | :------------------ | :-------------------------------------------------------------------------------- |
-| `version`           | `int32`             | Format version, typically `1`.                                                    |
-| `joint_group_count` | `int32`             | Number of joint groups (usually matches the number of meshes in `CDspMeshFile`). |
-| `joint_groups`      | `List[JointGroup]` | List containing one group per mesh.                                               |
+| `version`           | `uint32`            | Format version; engine requires `1`.                                              |
+| `joint_group_count` | `uint32`            | Number of joint groups (usually matches the number of meshes in `CDspMeshFile`). |
+| `joint_groups`      | `List[JointGroup]`  | List containing one group per mesh.                                               |
 
 ---
 ## JointGroup<a id="jointgroup"></a>
@@ -24,8 +24,8 @@ Contains the mapping for a single mesh.
 
 | Field       | Type           | Description                                                                                                                                               |
 | :---------- | :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `joint_count` | `int32`        | Number of joints (bones) referenced by this specific mesh.                                                                                                |
-| `joints`    | `List[int16]` | Array mapping the mesh's *local* bone index (used in `MeshData` revision 12 `bone_indices`) to the *global* bone identifier (from `CSkSkeleton`). |
+| `joint_count` | `uint32`       | Number of joints (bones) referenced by this specific mesh.                                                                                                |
+| `joints`    | `List[uint16]` | Unsigned 16-bit array mapping the mesh's *local* bone index (used in `MeshData` revision 12 `bone_indices`) to the *global* bone identifier (from `CSkSkeleton`). |
 
 ---
 ## Authoring & In-Game Behavior
@@ -53,5 +53,5 @@ Contains the mapping for a single mesh.
 
 ---
 ## Nice to know
-- **Magic Value:** `CDspJointMap = -1340635850` (0xB016E536). See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Magic Value:** `CDspJointMap = -1340635850` (`0xB0178536`). See [Glossary → MagicValues](../glossary.md#magicvalues).
 - Even static models often contain a `CDspJointMap`, sometimes empty or mapping just a root bone if they were derived from animated assets.

@@ -144,4 +144,4 @@ The cylinder script optionally accepts `-- --drs-fixture "C:\path\source.drs"` t
 
 ## Nice to know
 
-The node name is stored as **`collisionShape`** (lowercase **c**) in the hierarchy.
+The node name is stored as **`collisionShape`** (lowercase **c**) in the hierarchy as a child of **`CGeoPrimitiveContainer`** (`CGeoPrimitiveContainer/collisionShape`). Same-named children under `CGeoMesh` or `CGeoOBBTree` use `CGeoMesh`/`CGeoOBBTree` payloads instead of primitive arrays.

@@ -13,11 +13,11 @@ Stores millisecond timing values grouped by animation category, tag, and variant
 
 | Field                    | Type                       | Description                                                                                                   |
 | :----------------------- | :------------------------- | :------------------------------------------------------------------------------------------------------------ |
-| `magic`                  | `int32`                    | Internal block identifier, should be `1650881127`.                                                            |
-| `version`                | `int16`                    | Format version, typically `4` (can also be `3` in older data). Controls structure interpretation.             |
-| `animation_timing_count` | `int16`                    | Number of `AnimationTiming` entries in the list.                                                              |
+| `magic`                  | `int32`                    | Internal block identifier, must be `1650881127` (`0x62666177`).                                               |
+| `version`                | `int16`                    | Format version (`1`, `2`, `3`, or `4`; typically `4`). Controls optional tag/mode fields and `struct_v3`.     |
+| `animation_timing_count` | `uint16`                   | Number of `AnimationTiming` entries in the list.                                                              |
 | `animation_timings`      | `List[AnimationTiming]`    | List of timing definitions, grouped by animation type and tag ID. See [AnimationTiming](#animationtiming).    |
-| `struct_v3`              | `StructV3`                 | An additional structure at the end, purpose unclear. See [StructV3](#structv3).                               |
+| `struct_v3`              | `StructV3`                 | **Present only when `version >= 3`:** special attribute `(id, float)` pairs. See [StructV3](#structv3).       |
 
 ---
 ## AnimationTiming<a id="animationtiming"></a>
@@ -59,12 +59,12 @@ Specifies the core timing data in milliseconds, along with direction and a marke
 ---
 ## StructV3<a id="structv3"></a>
 
-An unclear structure appearing at the end of the `AnimationTimings` block.
+Version-3/4 special attribute list (`(attribute_id: int32, value: float32)` pairs, stored as raw 32-bit words to preserve unknown IDs and exact float bit patterns).
 
-| Field     | Type           | Description                     |
-| :-------- | :------------- | :------------------------------ |
-| `length`  | `int32`        | Count, usually `1`.             |
-| `unknown` | `List[int32]` | List of 2 unknown integers.     |
+| Field     | Type           | Description                                                |
+| :-------- | :------------- | :--------------------------------------------------------- |
+| `length`  | `uint32`       | Number of `(id, value)` pairs (`len(unknown) == 2 * length`). |
+| `unknown` | `List[int32]`  | Flat list of `2 * length` 32-bit words (`id`, `float_bits`). |
 
 ---
 ## Authoring & In-Game Behavior
@@ -102,6 +102,6 @@ The distinction matters: the current editor's full-duration serialization and th
 
 ---
 ## Nice to know
-- **Magic Value:** `AnimationTimings = -1403092629` (0xAC5E916B). See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Magic Value:** `AnimationTimings = -1403092629` (`0xAC5E816B`). See [Glossary → MagicValues](../glossary.md#magicvalues).
 - **Editor is Key:** Timings are complex and directly tied to gameplay feel. Accurate configuration via the Animation Set Editor is crucial.
 - **Animated Object Fix:** For non-unit animated objects (`AnimatedObjectNoCollision`, `AnimatedObjectCollision`), the exporter forces `version = 3` and removes all timing entries, as these object types typically don't use them.

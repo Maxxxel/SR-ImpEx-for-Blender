@@ -19,7 +19,7 @@ Defines the collection of animations available to a model, linking specific game
 | `default_run_speed`         | `float`                     | Default movement speed when running.                                                                    |
 | `default_walk_speed`        | `float`                     | Default movement speed when walking.                                                                    |
 | `revision`                  | `int32`                     | Sub-version or revision number, often `0` for objects, higher for units (e.g., `6`). Controls optional fields. |
-| `mode_change_type`          | `uint8`                     | (Optional, `revision >= 2`) Unknown flag related to mode changes.                                       |
+| `mode_change_type` (`partial_mode_change`) | `uint8`        | (Optional, `version >= 6` and `revision >= 2`) `PartialModeChange` boolean flag.                        |
 | `hovering_ground`           | `uint8`                     | (Optional, `revision >= 2`) Flag related to hovering units.                                             |
 | `fly_bank_scale`            | `float`                     | (Optional, `revision >= 5`) Scale factor for banking during flight.                                     |
 | `fly_accel_scale`           | `float`                     | (Optional, `revision >= 5`) Scale factor for acceleration during flight.                                |
@@ -30,13 +30,13 @@ Defines the collection of animations available to a model, linking specific game
 | `has_atlas`                 | `int16`                     | (Optional, `version >= 3`) Flag indicating presence of IK data (0, 1, or 2).                             |
 | `atlas_count`               | `int32`                     | (Optional, `has_atlas >= 1`) Number of IK Atlas entries.                                                |
 | `ik_atlases`                | `List[IKAtlas]`             | (Optional, `has_atlas >= 1`) List of Inverse Kinematics constraints per bone. See [IKAtlas](#ikatlas).    |
-| `uk_len`                    | `int32`                     | (Optional, `has_atlas >= 2`) Length of `uk_ints` array.                                                 |
-| `uk_ints`                   | `List[int32]`               | (Optional, `has_atlas >= 2`) Unknown integer array.                                                     |
-| `subversion`                | `int16`                     | (Optional, `version >= 4`) Sub-version controlling marker/unknown struct presence. Typically `2`.      |
+| `uk_len` (`ik_transform_count`) | `int32`                 | (Optional, `has_atlas >= 2`) Number of `CSkIKAtlas::SJointTransform` triples (`3 × uk_len` 32-bit words). |
+| `uk_ints` (`joint_transform_scales`) | `List[int32]`      | (Optional, `has_atlas >= 2`) `uk_len` triples of `(joint_index: int32, trans_scale: float32, rot_scale: float32)` stored as raw 32-bit words. |
+| `subversion`                | `int16`                     | (Optional, `version >= 4`) Marker-stream version (`1` = legacy markers without position, `2` = modern markers with direction + position). |
 | `animation_marker_count`    | `int32`                     | (Optional, `subversion == 2`) Number of animation marker sets.                                          |
-| `animation_marker_sets`     | `List[AnimationMarkerSet]` | (Optional, `subversion == 2`) Data linking animation events to specific points in time/space. See [AnimationMarkerSet](#animationmarkerset). |
-| `unknown`                   | `int32`                     | (Optional, `subversion == 1`) Count for `unknown_structs`.                                              |
-| `unknown_structs`           | `List[UnknownStruct]`       | (Optional, `subversion == 1`) Unknown structure list. See [UnknownStruct](#unknownstruct).              |
+| `animation_marker_sets`     | `List[AnimationMarkerSet]`  | (Optional, `subversion == 2`) Data linking animation events to specific points in time/space. See [AnimationMarkerSet](#animationmarkerset). |
+| `unknown`                   | `int32`                     | (Optional, `subversion == 1`) Count for `legacy_marker_sets` (`unknown_structs`).                       |
+| `legacy_marker_sets` (`unknown_structs`) | `List[LegacyAnimationMarkerGroup]` | (Optional, `subversion == 1`) Version-1 animation marker groups (`UnknownStruct` alias). See [UnknownStruct](#unknownstruct). |
 
 ---
 ## ModeAnimationKey<a id="modeanimationkey"></a>
@@ -50,7 +50,7 @@ Links a game state/action (identified by `file`, often conceptually like "Idle" 
 | `file`                   | `string`                        | Always "Battleforge".                              |
 | `unknown`                | `int32`                         | Unknown integer.                                                                                                                                                                                         |
 | `unknown2`               | `List[uint8]` or `int32`        | Varies based on `type`. Often a single `int32`.                                                                                                                                                          |
-| `vis_job`                | `int16` (If `type == 6`)        | Related to visual state or job type. Export filter in `create_animation_set` removes keys where `vis_job != 0` for non-unit types.                                              |
+| `vis_job`                | `uint16` (If `type == 6`)       | Visual job ID (`uint16`). Export filter in `create_animation_set` removes keys where `vis_job != 0` for non-unit types. |
 | `unknown3`               | `int32` (If `type == 6`)        | Unknown integer.                                                                                                                                                                                         |
 | `special_mode`           | `int16` (If `type <= 5` or `6`) | Identifier for a special animation mode or state.                                                                                                                                                        |
 | `variant_count`          | `int32`                         | Number of animation variants associated with this key.                                                                                                                                                   |
@@ -181,6 +181,6 @@ A nested undocumented structure within `UnknownStruct`.
 
 ---
 ## Nice to know
-- **Magic Value:** `AnimationSet = -475734043` (0xE3A63FE5). See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Magic Value:** `AnimationSet = -475734043` (`0xE3A4DFE5`). See [Glossary → MagicValues](../glossary.md#magicvalues).
 - **Blob is King:** Edits made directly to Blender Actions or Armature constraints (other than IK limits) might not be reflected on export unless the Animation Set Editor blob is updated accordingly. The blob stored on the collection is the primary source of truth for export.
 - **Animated Object Filter:** For `AnimatedObjectCollision` / `AnimatedObjectNoCollision` types, the exporter filters out `ModeAnimationKey` entries where `vis_job` is not `0`.

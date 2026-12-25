@@ -1,7 +1,6 @@
 # DRS Header & Core Nodes
 
-This section describes the **DRS file header** and the **core node structures** on which all class data depends.  
-These structures form the backbone of the DRS archive layout.
+This section describes the **DRS chunk container header** (`CFsChunkFileInput`), the **node table and hierarchy**, and the **legacy FourCC DRS container** (`0x64727273`).
 
 ---
 
@@ -11,113 +10,141 @@ These structures form the backbone of the DRS archive layout.
 flowchart TD
   A[DRS Header] --> B[NodeInformation[]]
   A --> C[Node[]]
-  B -->|info_index| C
-  C -->|name / identifier| D[Class Data Blocks]
+  B -->|parent / child tree links| B
+  C -->|info_index| B
+  B -->|offset / size| D[Class Data Blocks]
 ```
 
-!!! note "Root Elements"
-    - The **first NodeInformation entry** and the **first Node** always represent the **Root Node**.  
-    - The Root Node itself does not contain payload data — it only anchors the hierarchy.
+!!! note "Root Elements & Path Lookup"
+    - The **first `NodeInformation` entry** (`index 0`) and the **first `Node`** always represent the **Root Node** (`"root node"`).
+    - The engine resolves nodes by **tree path** (e.g. `CGeoPrimitiveContainer/collisionShape`, `CGeoMesh/collisionShape`, `CGeoMesh/occlusionShape`), not by flat node name alone.
+    - Non-root children never overwrite root-level payloads (`parent_index == 0`).
 
 ---
 
-## Header Structure
+## Header Structure (Modern Chunk Container)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `magic` | `int` | Constant signature value `-981667554` |
-| `number_of_models` | `uint` | Always `1` in *BattleForge* |
-| `node_information_offset` | `uint` | Offset where the **NodeInformation** section starts |
-| `node_hierarchy_offset` | `uint` | Offset where the **Node** section starts |
-| `node_count` | `uint` | Total number of Nodes |
+| `magic` | `int32` | Constant signature `-981667554` (`0xC57CF11E`) |
+| `chunk_file_version` (`number_of_models`) | `uint32` | Container format version — always `1` in *BattleForge* |
+| `node_information_offset` | `uint32` | File offset where the **NodeInformation** table starts |
+| `node_hierarchy_offset` | `uint32` | File offset where the **Node** text metadata section starts |
+| `node_count` | `uint32` | Total number of nodes (including the Root Node) |
 
-> The first NodeInformation and Node entries at these offsets correspond to the Root Node.
+> `number_of_models` is retained as a compatibility alias for `chunk_file_version`.
 
 ---
 
-## RootNodeInformation
+## RootNodeInformation (32 bytes, index 0)
 
-Represents metadata for the Root Node and tracks how many additional nodes exist.
+Represents the root tree entry and tracks how many direct root-level children exist.
 
 | Field | Type | Default | Description |
 |--------|------|----------|-------------|
-| `zeroes[16]` | `int[16]` | `0` | Spacer / padding (16×0) |
-| `neg_one` | `int` | `-1` | Unknown use, always `-1` |
-| `one` | `uint` | `1` | Unknown use, always `1` |
-| `node_information_count` | `uint` | – | Number of **additional NodeInformation** entries |
-| `zero` | `uint` | `0` | Unknown use, always `0` |
-
-!!! tip
-    `node_information_count` equals `node_count - 1`, because the Root Node itself is excluded.
+| `zeroes[16]` | `int8[16]` | `0` | Reserved / zero header bytes |
+| `neg_one` | `int32` | `-1` | Root parent index (`-1` = no parent) |
+| `one` | `int32` | `1` | First child index (`1` when non-empty, `0` when empty) |
+| `node_information_count` | `int32` | – | Number of **direct children of Root** (not total descendants when nested children like `CGeoPrimitiveContainer/collisionShape` exist) |
+| `zero` | `int32` | `0` | Root flags |
 
 ---
 
-## NodeInformation
+## NodeInformation (32 bytes per node, indices 1..node_count-1)
 
-Links each Node to the data blob of its class.
+Links each node to its payload slice and stores its position in the chunk tree.
 
 | Field | Type | Description |
-|--------|------|-------------|
-| `magic` | `int` | Unique magic number identifying the class type |
-| `identifier` | `uint` | References `Node.info_index` (`-1` for Root) |
-| `offset` | `uint` | File offset where the class data starts |
-| `size` | `uint` | Size of the data blob in bytes |
-| `unused[4]` | `uint[4]` | Four unused values (ignored in BattleForge / Skylords, used in SpellForce 2) |
+|-------|------|-------------|
+| `magic` | `int32` | Uninverted LSB CRC-32 of the node name (see [Glossary → MagicValues](../glossary.md#magicvalues)) |
+| `identifier` | `int32` | Node identifier (`1..N`) |
+| `offset` | `uint32` | File offset where the payload starts |
+| `node_size` | `uint32` | Payload byte length (`0` for empty parent nodes such as `CGeoPrimitiveContainer` or optional empty `CGeoOBBTree`) |
+| `spacer[0..3]` (`parent_index`) | `int32` | Parent index in `NodeInformation[]` (`0` = direct child of root) |
+| `spacer[4..7]` (`first_child_index`) | `int32` | First child index in `NodeInformation[]`, or `0` if leaf |
+| `spacer[8..11]` (`child_count`) | `int32` | Number of contiguous sibling children under this node |
+| `spacer[12..15]` (`flags`) | `int32` | Node flags (e.g. `0` or `2` in shipped assets) |
+
+Children of a given parent occupy a contiguous index range sorted by unsigned `magic` CRC-32.
 
 ---
 
-## Root Node (first entry in Node hierarchy)
+## RootNode (first entry in Node hierarchy)
+
+Each node metadata entry carries **two** length-prefixed byte strings (`uint32` byte length + raw bytes).
 
 | Field | Type | Default | Description |
-|--------|------|----------|-------------|
-| `identifier` | `uint` | `0` | Identifier of the Root Node |
-| `unknown` | `uint` | `0` | Unknown, always zero |
-| `length` | `uint` | `9` | Length of the string `"root_node"` |
-| `name` | `str` | `"root_node"` | Name of the Root Node |
-
-The Root Node always has identifier `0` and name `"root_node"`.  
-It precedes all other class nodes in the hierarchy.
+|-------|------|---------|-------------|
+| `identifier` | `uint32` | `0` | Info index of the Root Node (`0`) |
+| `key_length` (`unknown`) | `uint32` | `0` | Byte length of `key` |
+| `key` | `bytes` | `""` | Optional root metadata key string |
+| `length` | `uint32` | `9` | Byte length of `name` |
+| `name` | `bytes` | `"root node"` | Root description text (note the space, not `"root_node"`) |
 
 ---
 
 ## Node (generic hierarchy entry)
 
-Each Node represents a link between a **class name** and its corresponding **NodeInformation entry**.  
-Every Node ends with a zero integer used as a spacer.
+| Field | Type | Description |
+|-------|------|-------------|
+| `info_index` | `uint32` | 1-based index into `NodeInformation[]` |
+| `length` | `uint32` | Byte length of `name` |
+| `name` | `bytes` | Node name (e.g. `"CDspMeshFile"`, `"collisionShape"`) |
+| `zero` (`description_length`) | `uint32` | Byte length of `description` (`0` when empty) |
+| `description` | `bytes` | Optional second length-prefixed authoring text |
+
+---
+
+## Supported `CDrwResource` Node Paths
+
+| Path | Payload Class | Notes |
+|---|---|---|
+| `CDspMeshFile` | [CDspMeshFile](cdspmeshfile.md) | Render meshes, materials, vertex streams, decal projection anchors |
+| `CDspJointMap` | [CDspJointMap](cdspjointmap.md) | Per-mesh local-to-skeleton joint lookup |
+| `CGeoMesh` | [CGeoMesh](cgeomesh.md) | Render/picking triangle mesh |
+| `CGeoMesh/collisionShape` | [CGeoMesh](cgeomesh.md) | Optional collision triangle mesh (`CDrwResource::GetCollisionMesh`) |
+| `CGeoMesh/occlusionShape` | [CGeoMesh](cgeomesh.md) | Optional occlusion triangle mesh (`CDrwResource::GetOcclusionMesh`) |
+| `CGeoOBBTree` | [CGeoOBBTree](cgeoobbtree.md) | Oriented bounding box hierarchy |
+| `CGeoOBBTree/collisionShape` | [CGeoOBBTree](cgeoobbtree.md) | Optional collision OBB tree |
+| `CGeoPrimitiveContainer` | [CGeoPrimitiveContainer](cgeoprimitivecontainer.md) | Zero-byte parent node |
+| `CGeoPrimitiveContainer/collisionShape` | [CollisionShape](collisionshape.md) | Box, sphere and cylinder primitives |
+| `CSkSkeleton` | [CSkSkeleton](cskskeleton.md) | Skeleton hierarchy and bind pose |
+| `CSkSkinInfo` | [CSkSkinInfo](cskskininfo.md) | Vertex skinning weights |
+| `CDrwLocatorList` / `CGdLocatorList` | [CDrwLocatorList](cdrwlocatorlist.md) | Attachment locators (`CGdLocatorList` is legacy fallback) |
+| `DrwResourceMeta` | [DrwResourceMeta](drwresourcemeta.md) | Resource class and authoring UUID |
+| `AnimationSet` | [AnimationSet](animationset.md) | Mode animation keys, markers, IK atlas |
+| `AnimationTimings` | [AnimationTimings](animationtimings.md) | Gameplay timing metadata |
+| `EffectSet` | [EffectSet](effectset.md) | Timed FX/audio events and sound banks |
+| `FxMaster` | `FxMaster` | FXB effect graph root |
+| `PhysicMaterial` | `CPhyMaterial` | Optional physics material (3×`float32` = 12 bytes) |
+| `PhysicInertia` | `CPhyInertia` | Optional physics inertia (8×`float32` = 32 bytes) |
+| `PhysicVolume` | raw bytes | Optional physics volume (looked up and discarded in retail) |
+
+Unknown nodes are preserved without failing container reads.
+
+---
+
+## Legacy DRS Container (`0x64727273` / `'drrs'`)
+
+Older pre-chunk DRS assets use `CDrwResource::StreamedConstructOld`:
 
 | Field | Type | Description |
-|--------|------|-------------|
-| `info_index` | `uint` | Index into the **NodeInformation** table (`-1` for Root) |
-| `length` | `uint` | Length of the class name string |
-| `name` | `str` | The class name |
-| `zero` | `uint` | Always `0` (spacer) |
+|-------|------|-------------|
+| `magic` | `uint32` | `0x64727273` (`'drrs'`) |
+| `header_word` | `uint32` | Version / flags word |
+| `chunks[]` | repeating | 12-byte header (`fourcc: uint32`, `size: uint32`, `extra: uint32`) + `payload[size]`, terminated by FourCC `0x454F462E` (`'.EOF'`) |
+
+Recognized legacy FourCC chunks: `'mesh'` (`CDspMeshFile`), `'join'` (`CDspJointMap`), `'geom'` (`CGeoMesh`), `'skin'` (`CSkSkinInfo`), `'skel'` (`CSkSkeleton`), `'loca'` (`CDrwLocatorList`), `'meta'` (4-byte `ResourceClass`), `'aset'` (skipped).
 
 ---
 
 ## Validation Rules
 
 | Rule | Description |
-|------|--------------|
-| `Header.magic == -981667554` | Validates file signature |
-| `Header.node_count >= 1` | At least one node (Root) must exist |
-| `RootNode.identifier == 0` and `RootNode.name == "root_node"` | Root node consistency |
-| `len(NodeInformation) == Header.node_count - 1` | Node counts must match (`-1` for RootNodeInformation) |
-| Each `Node.info_index >= 0` | Must reference valid NodeInformation (except Root) |
-| No overlapping `offset`/`size` pairs | Class data blocks must not overlap |
-
----
-
-## Known Variants
-
-| Game / Version | Notes |
-|----------------|-------|
-| **BattleForge / Skylords Reborn** | `unused[4]` fields are unused; `number_of_models` is always `1`. |
-| **SpellForce 2 DRS** | `unused[4]` were used to override settings for certain assets. |
-
----
-
-## Summary
-
-The DRS Header defines where all structural blocks of the archive begin.  
-From there, each **NodeInformation** and **Node** entry establishes the relationship between **class metadata** and **data payloads**.  
-Understanding this hierarchy is essential before parsing any of the 15 class structures that follow.
+|------|-------------|
+| `magic == -981667554` (or `0x64727273` legacy) | Validates file signature |
+| `chunk_file_version == 1` | Only chunk file version 1 is supported |
+| `node_count >= 1` | At least the Root Node must exist |
+| `0 < Node.info_index < node_count` | Every child node must reference a valid `NodeInformation` entry |
+| `parent_index == 0` for root blocks | Child nodes (such as `CGeoMesh/collisionShape` or `CGeoMesh/occlusionShape`) must not overwrite root blocks |
+| No overlapping payload spans | Data blocks and metadata tables must not overlap |
