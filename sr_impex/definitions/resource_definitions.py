@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from struct import calcsize, pack, unpack
-from typing import BinaryIO, List
+from typing import BinaryIO, List, Optional
+
+from sr_impex.definitions.base_types import Vector3
 
 
 @dataclass(eq=False, repr=False)
@@ -20,6 +22,8 @@ class DrwResourceMeta:
     unknown: int = 1  # Compatibility name for CDrwResource::GetClass() value.
     length: int = 0
     hash: str = ""
+    _trailing_bytes: bytes = field(default=b"", repr=False)
+    _opaque_raw: Optional[bytes] = field(default=None, repr=False)
 
     @property
     def resource_class(self) -> int:
@@ -31,11 +35,25 @@ class DrwResourceMeta:
 
     def read(self, file: BinaryIO) -> "DrwResourceMeta":
         """Reads the DrwResourceMeta from the buffer"""
-        self.version = unpack("<I", file.read(4))[0]
+        self._trailing_bytes = b""
+        self._opaque_raw = None
+        header = file.read(4)
+        if len(header) != 4:
+            raise ValueError("Truncated DrwResourceMeta version")
+        self.version = unpack("<I", header)[0]
         if self.version not in (0, 1):
             raise ValueError(f"Unsupported DrwResourceMeta version {self.version}")
-        self.unknown = unpack("<I", file.read(4))[0] if self.version == 1 else 0
-        self.length = unpack("<I", file.read(4))[0]
+        if self.version == 1:
+            cls_raw = file.read(4)
+            if len(cls_raw) != 4:
+                raise ValueError("Truncated DrwResourceMeta class")
+            self.unknown = unpack("<I", cls_raw)[0]
+        else:
+            self.unknown = 0
+        len_raw = file.read(4)
+        if len(len_raw) != 4:
+            raise ValueError("Truncated DrwResourceMeta identifier length")
+        self.length = unpack("<I", len_raw)[0]
         raw = file.read(self.length)
         if len(raw) != self.length:
             raise ValueError("Truncated DrwResourceMeta identifier")
@@ -44,6 +62,9 @@ class DrwResourceMeta:
 
     def write(self, file: BinaryIO) -> None:
         """Writes the DrwResourceMeta to the buffer"""
+        if self._opaque_raw is not None:
+            file.write(self._opaque_raw)
+            return
         if self.version not in (0, 1):
             raise ValueError(f"Unsupported DrwResourceMeta version {self.version}")
         raw = self.hash.encode("utf-8", errors="surrogateescape")
@@ -53,10 +74,68 @@ class DrwResourceMeta:
             file.write(pack("<I", self.unknown))
         file.write(pack("<I", self.length))
         file.write(raw)
+        if self._trailing_bytes:
+            file.write(self._trailing_bytes)
 
     def size(self) -> int:
         """Returns the size of the DrwResourceMeta"""
-        return (12 if self.version == 1 else 8) + len(self.hash.encode("utf-8", errors="surrogateescape"))
+        if self._opaque_raw is not None:
+            return len(self._opaque_raw)
+        return (
+            (12 if self.version == 1 else 8)
+            + len(self.hash.encode("utf-8", errors="surrogateescape"))
+            + len(self._trailing_bytes)
+        )
+
+
+@dataclass(eq=True, repr=False)
+class CPhyMaterial:
+    """Physics material payload (PhysicMaterial chunk, 3 float32 values = 12 bytes)."""
+
+    param0: float = 0.0
+    param1: float = 0.0
+    param2: float = 0.0
+
+    def read(self, file: BinaryIO) -> "CPhyMaterial":
+        raw = file.read(12)
+        if len(raw) != 12:
+            raise EOFError("Truncated PhysicMaterial payload")
+        self.param0, self.param1, self.param2 = unpack("<3f", raw)
+        return self
+
+    def write(self, file: BinaryIO) -> None:
+        file.write(pack("<3f", self.param0, self.param1, self.param2))
+
+    def size(self) -> int:
+        return 12
+
+
+@dataclass(eq=True, repr=False)
+class CPhyInertia:
+    """Physics inertia payload (PhysicInertia chunk, Vector3 + 5 float32 = 32 bytes)."""
+
+    center_of_mass: Vector3 = field(default_factory=Vector3)
+    mass: float = 0.0
+    inertia: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0])
+
+    def read(self, file: BinaryIO) -> "CPhyInertia":
+        raw = file.read(32)
+        if len(raw) != 32:
+            raise EOFError("Truncated PhysicInertia payload")
+        x, y, z, mass, i0, i1, i2, i3 = unpack("<8f", raw)
+        self.center_of_mass = Vector3(x, y, z)
+        self.mass = mass
+        self.inertia = [i0, i1, i2, i3]
+        return self
+
+    def write(self, file: BinaryIO) -> None:
+        if len(self.inertia) != 4:
+            raise ValueError("CPhyInertia requires exactly 4 inertia floats")
+        self.center_of_mass.write(file)
+        file.write(pack("<5f", self.mass, *self.inertia))
+
+    def size(self) -> int:
+        return 32
 
 
 @dataclass(eq=False, repr=False)

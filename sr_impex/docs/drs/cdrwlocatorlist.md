@@ -13,9 +13,9 @@ Stores a list of **locators**, which are points of interest on a model used for 
 
 | Field     | Type              | Description                                                          |
 | :-------- | :---------------- | :------------------------------------------------------------------- |
-| `magic`   | `int32`           | Internal block identifier, should be `281702437`.                    |
-| `version` | `int32`           | Format version (e.g., `5`). Determines if `uk_int` in `SLocator` exists. |
-| `length`  | `int32`           | Number of locators in the list.                                      |
+| `magic`   | `int32`           | Internal block identifier, canonically `281702437` (`0x10CA7025`). Engine reads but does not validate this word (`0` also occurs in legacy/community assets). |
+| `version` | `int32`           | Format version (`1`–`5`; modern assets use `5`). Controls which fields appear in each `SLocator`. |
+| `length`  | `uint32`          | Number of locators in the list.                                      |
 | `slocators` | `List[SLocator]` | The actual list of locator entries. See [SLocator](#slocator).      |
 
 ---
@@ -26,12 +26,13 @@ Defines a single locator point.
 | Field                   | Type                       | Description                                                                                                                                                             |
 | :---------------------- | :------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cmat_coordinate_system`| `CMatCoordinateSystem`     | Local transformation (rotation + position) relative to its parent (world or bone). See [CMatCoordinateSystem](../drs/common.md#cmatcoordinatesystem).                 |
-| `class_id`              | `int32`                    | Type identifier determining the locator's function (e.g., `0` for HealthBar, `3` for Turret, `8` for DynamicPerm effects). See [LocatorClass](../glossary.md#locatorclass) dictionary for full list. |
-| `bone_id`               | `int32`                    | Identifier of the bone this locator is attached to (from `CSkSkeleton`). If `-1`, it's attached to the object's root (world space relative to the model origin).      |
-| `file_name_length`      | `int32`                    | Length of the `file_name` string.                                                                                                                                       |
-| `file_name`             | `string`                   | Associated file path (e.g., an effect `.fxb` or module `.module`/`.bms`/`.drs`) used by this locator, if applicable. Can be empty.                                   |
-| `uk_int`                | `int32`                    | Unknown integer, present only if `CDrwLocatorList.version` is `5` or higher. Often `-1`.                                                                              |
-| `class_type`            | `string` (derived)         | Human-readable type derived from `class_id` during import/export (e.g., "HealthBar", "Turret"). Not stored in the file.                                                  |
+| `legacy_file_name`      | `string` (`version == 1`)  | Length-prefixed string present only in version `1` (read and discarded by runtime).                                                                                   |
+| `class_id`              | `int32` (`version >= 2`)   | Type identifier determining the locator's function (e.g., `0` for HealthBar, `3` for Turret, `8` for PersistentFigureFX). See [LocatorClass](../glossary.md#locatorclass). |
+| `bone_id`               | `int32` (`version >= 3`)   | Skeleton bone index (`-1` = model root, `-2` = skeleton).                                                                                                             |
+| `file_name_length`      | `uint32` (`version >= 4`)  | Byte length of `file_name`.                                                                                                                                           |
+| `file_name`             | `bytes` (`version >= 4`)   | Associated file path (e.g., an effect `.fxb` or module `.module`/`.bms`/`.drs`). Can be empty.                                                                        |
+| `sub_id` (`uk_int`)     | `int32` (`version == 5`)   | Version-5 locator SubID (often `-1`).                                                                                                                                 |
+| `class_type`            | `string` (derived)         | Human-readable type derived from `class_id` during import/export. Not stored in the file.                                                                             |
 
 ---
 ## Authoring & In-Game Behavior
@@ -67,5 +68,5 @@ Defines a single locator point.
 
 ---
 ## Nice to know
-- **Magic Value:** `CDrwLocatorList = 735146985` (0x2BD8B3E9). See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Magic Value:** `CDrwLocatorList = 735146985` (`0x2BD173E9`); legacy fallback `CGdLocatorList = -196433635` (`0xF44AA91D`, used only when `CDrwLocatorList` is absent). See [Glossary → MagicValues](../glossary.md#magicvalues).
 - **Editor is Key:** For reliable export, always use the Locator Editor UI panel to manage locators rather than relying solely on Blender object naming and parenting, as the JSON blob takes precedence.

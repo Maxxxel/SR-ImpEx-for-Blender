@@ -65,8 +65,13 @@ def persist_resource(collection, filepath, drs=None):
                 collection['_bmg_original_' + key] = collection[key]
         meta = drs.drw_resource_meta
         if meta is not None:
-            collection[RESOURCE_META] = json.dumps({"version": meta.version,
-                "resource_class": meta.resource_class, "identifier": meta.hash})
+            meta_blob = {"version": meta.version,
+                "resource_class": meta.resource_class, "identifier": meta.hash}
+            if meta._opaque_raw is not None:
+                meta_blob["raw_hex"] = meta._opaque_raw.hex()
+            if meta._trailing_bytes:
+                meta_blob["trailing_hex"] = meta._trailing_bytes.hex()
+            collection[RESOURCE_META] = json.dumps(meta_blob)
 
 
 def original_bytes(collection):
@@ -429,6 +434,10 @@ def export_resource(root, state, path, options):
                 meta = json.loads(state[RESOURCE_META])
                 value = DrwResourceMeta(version=int(meta["version"]), hash=meta["identifier"])
                 value.resource_class = int(meta["resource_class"])
+                if "raw_hex" in meta:
+                    value._opaque_raw = bytes.fromhex(meta["raw_hex"])
+                if "trailing_hex" in meta:
+                    value._trailing_bytes = bytes.fromhex(meta["trailing_hex"])
                 replacements['DrwResourceMeta'] = value
             if collision_col:
                 replacements['collisionShape'] = export_collision(state)
@@ -469,6 +478,8 @@ def export_resource(root, state, path, options):
                     if name not in replacements:
                         continue
                     if name == 'collisionShape' and not parsed.is_collision_primitive_child(index):
+                        continue
+                    if name != 'collisionShape' and parsed.parent_index(index) != 0:
                         continue
                     if name == 'CDrwLocatorList':
                         from struct import unpack_from

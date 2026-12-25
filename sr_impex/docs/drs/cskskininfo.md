@@ -21,15 +21,15 @@ It is **not used** for static objects without a skeleton.
 
 | Field | Type | Description |
 |------:|------|-------------|
-| `version` | `int32` | Internal version number for the format. |
-| `vertex_count` | `int32` | Number of vertices with weight data. |
-| `vertex_data` | `List[VertexData]` | One entry per vertex, containing bone indices and weights. |
+| `version` | `uint32` | Format version; engine requires `1`. |
+| `vertex_count` | `uint32` | Number of vertices with weight data. |
+| `vertex_data` | `List[VertexData]` | One 32-byte entry per vertex, containing weights followed by bone indices. |
 
-### VertexData
+### VertexData (32 bytes)
 | Field | Type | Description |
 |------:|------|-------------|
-| `bone_indices` | `List[int]` | Bone IDs influencing this vertex. The IDs reference the bones from `CSkSkeleton`. |
-| `weights` | `List[float]` | Normalized influence weights for each bone index (usually up to 4 per vertex). |
+| `weights` | `float32[4]` | Normalized influence weights for up to 4 bones (stored **first**, 16 bytes). |
+| `bone_indices` | `int32[4]` | Bone IDs from `CSkSkeleton` influencing this vertex (stored **second**, 16 bytes). |
 
 ---
 

@@ -70,11 +70,21 @@ This also works for animated DRS objects and units. No changes to keyframes
 or bone sizes are needed. Set it back to `1` to restore the original size.
 
 Export normally. The plugin includes appropriately sized animation files,
-even for clips you did not load into Blender. Collision shapes and attachment
-positions follow the model. External effect files keep their own size.
-Save the `.blend` to keep the editable size setting.
+even for clips you did not load into Blender. Collision shapes, ground-decal
+placement anchors and attachment positions follow the model. External effect
+files keep their own size. Save the `.blend` to keep the editable size setting.
 
 For an entire BMG building, use **Building Editor → Grid & Helpers → Building Size**.
+
+??? info "Imported ground decals and additional game blocks"
+    Static ground decals store three projection anchor points that position the
+    decal on the terrain. Fresh exports compute those anchors from the exported
+    mesh bounds automatically, and resizing or moving an imported decal updates
+    its anchors along with the geometry.
+
+    Imported models that also contain extra game blocks—such as separate
+    collision or occlusion sub-meshes, physics material/inertia data, or older
+    metadata headers—load cleanly without overwriting your main visible mesh.
 
 <span id="4-model-the-object"></span>
 

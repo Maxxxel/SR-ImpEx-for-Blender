@@ -80,13 +80,16 @@ class Vector4:
     w: float = 0.0
     xyz: Vector = field(default_factory=lambda: Vector((0, 0, 0)))
 
+    def __post_init__(self):
+        self.xyz = Vector((self.x, self.y, self.z))
+
     def read(self, file: BinaryIO) -> "Vector4":
-        self.x, self.y, self.z, self.w = unpack("4f", file.read(16))
+        self.x, self.y, self.z, self.w = unpack("<4f", file.read(16))
         self.xyz = Vector((self.x, self.y, self.z))
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("4f", self.x, self.y, self.z, self.w))
+        file.write(pack("<4f", self.x, self.y, self.z, self.w))
 
     def size(self) -> int:
         return 16
@@ -152,7 +155,13 @@ class Matrix3x3:
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("9f", *self.matrix))
+        # read() returns a flat tuple; authored defaults use three rows.
+        values = tuple(self.matrix)
+        if len(values) == 3:
+            values = tuple(value for row in values for value in row)
+        if len(values) != 9:
+            raise ValueError("Matrix3x3 requires exactly 9 components")
+        file.write(pack("<9f", *values))
 
     def size(self) -> int:
         return 36
@@ -331,12 +340,17 @@ class BaseContainer:
     def chunk_file_version(self, value: int) -> None:
         self.number_of_models = value
 
+    def parent_index(self, info_index: int) -> int:
+        """Return the parent node-info index stored in spacer[0:4]."""
+        info = self.node_informations[info_index]
+        return unpack("<i", pack("4b", *info.spacer[:4]))[0]
+
     def is_collision_primitive_child(self, info_index: int) -> bool:
         """Distinguish primitive, geometry and OBB children with the same node name."""
         info = self.node_informations[info_index]
         if info.magic != 268607026:
             return False
-        parent = unpack("<i", pack("4b", *info.spacer[:4]))[0]
+        parent = self.parent_index(info_index)
         return (0 < parent < len(self.node_informations) and
                 self.node_informations[parent].magic == 1396683476)
 

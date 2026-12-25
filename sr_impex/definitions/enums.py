@@ -1,6 +1,16 @@
 """Shared enum-like constant dictionaries for DRS/BMG/FXB formats."""
 from __future__ import annotations
 
+def chunk_crc(name: str) -> int:
+    """Uninverted LSB CRC-32 (poly 0xEDB88320, init 0, xorout 0) as signed int32."""
+    crc = 0
+    for byte in name.encode("ascii"):
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xEDB88320 if (crc & 1) else (crc >> 1)
+    return crc if crc < 0x80000000 else crc - 0x100000000
+
+
 MagicValues = {
     "MeshSetGrid": 154295579,
     "StateBasedMeshSet": 120902304,
@@ -11,6 +21,7 @@ MagicValues = {
     "CDspMeshFile": -1900395636,
     "DrwResourceMeta": -183033339,
     "collisionShape": 268607026,
+    "occlusionShape": -280278797,
     "CGeoPrimitiveContainer": 1396683476,
     "CSkSkeleton": -2110567991,
     "CDrwLocatorList": 735146985,
@@ -19,6 +30,9 @@ MagicValues = {
     "AnimationSet": -475734043,
     "AnimationTimings": -1403092629,
     "EffectSet": 688490554,
+    "PhysicMaterial": 86906696,
+    "PhysicInertia": -1080401717,
+    "PhysicVolume": 1863383184,
 }
 
 AnimationType = {

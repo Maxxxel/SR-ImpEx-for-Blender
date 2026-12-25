@@ -95,7 +95,9 @@ class Keyframe:
         else:
             self.condition = -1
 
-        self.variant_count = unpack("i", file.read(4))[0]
+        self.variant_count = unpack("<i", file.read(4))[0]
+        if self.variant_count < 0:
+            raise ValueError(f"Invalid EffectSet variant count: {self.variant_count}")
         self.variants = [Variant().read(file) for _ in range(self.variant_count)]
         return self
 
@@ -146,7 +148,9 @@ class SkelEff:
     def read(self, file: BinaryIO, _type: int) -> "SkelEff":
         self.length = unpack("i", file.read(4))[0]
         self.name = _read_text(self, file, "name", self.length)
-        self.keyframe_count = unpack("i", file.read(4))[0]
+        self.keyframe_count = unpack("<i", file.read(4))[0]
+        if self.keyframe_count < 0:
+            raise ValueError(f"Invalid EffectSet keyframe count: {self.keyframe_count}")
         self.keyframes = [
             Keyframe().read(file, _type) for _ in range(self.keyframe_count)
         ]
@@ -363,7 +367,9 @@ class EffectSet:
             if self.type == 10:
                 self.unknown = list(unpack("5f", file.read(20)))
 
-            self.length = unpack("i", file.read(4))[0]
+            self.length = unpack("<i", file.read(4))[0]
+            if self.length < 0:
+                raise ValueError(f"Invalid EffectSet animation count: {self.length}")
             self.skel_effekts = [
                 SkelEff().read(file, self.type) for _ in range(self.length)
             ]

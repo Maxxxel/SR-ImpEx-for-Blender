@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from struct import pack, unpack
+from typing import Dict, Optional, Tuple
 
 from sr_impex.core.file_io import FileReader
 from sr_impex.definitions.base_types import BaseContainer,ExportError,Node,NodeInformation,RootNode,RootNodeInformation, _auto_wrap_all_write_methods, error_context
@@ -14,9 +15,17 @@ from sr_impex.definitions.skeleton_definitions import CSkSkeleton,CSkSkinInfo,CD
 from sr_impex.definitions.collision_definitions import CollisionShape
 from sr_impex.definitions.obb_definitions import CGeoOBBTree
 from sr_impex.definitions.locator_definitions import CDrwLocatorList
-from sr_impex.definitions.resource_definitions import DrwResourceMeta, CGeoPrimitiveContainer
+from sr_impex.definitions.resource_definitions import (
+    CGeoPrimitiveContainer,
+    CPhyInertia,
+    CPhyMaterial,
+    DrwResourceMeta,
+)
 from sr_impex.definitions.animation_definitions import AnimationSet, AnimationTimings
 from sr_impex.definitions.effect_definitions import EffectSet
+
+LEGACY_DRS_MAGIC = 0x64727273  # 'drrs' (CDrwResource::StreamedConstructOld)
+
 
 @dataclass(eq=False, repr=False)
 class DRS(BaseContainer):
@@ -49,7 +58,16 @@ class DRS(BaseContainer):
     effect_set: EffectSet = None
     animation_timings: AnimationTimings = None
     fx_master: "FxMaster" = None
+    collision_mesh: Optional[CGeoMesh] = None
+    occlusion_mesh: Optional[CGeoMesh] = None
+    collision_obb_tree: Optional[CGeoOBBTree] = None
+    physic_material: Optional[CPhyMaterial] = None
+    physic_inertia: Optional[CPhyInertia] = None
+    physic_volume_raw: Optional[bytes] = None
+    drw_resource_meta_raw: Optional[bytes] = None
+    unknown_nodes: Dict[int, Tuple[str, bytes]] = field(default_factory=dict)
     locator_source_name: str = "CDrwLocatorList"
+    legacy_format: bool = False
 
     def __post_init__(self):
         self.nodes = [RootNode()]
@@ -103,31 +121,72 @@ class DRS(BaseContainer):
         finally:
             reader.close()
 
-    def _read_stream(self, reader) -> "DRS":
-        # Reusing a parser must not retain nodes or locators from its last model.
+    def _reset_parsed_state(self) -> None:
         self.nodes = [RootNode()]
         self.node_informations = [RootNodeInformation()]
+        self.legacy_format = False
         self.cdrw_locator_list = None
-        self.effect_set_raw=None
-        self.__dict__.pop('unsupported_effect_set_version',None)
+        self.effect_set_raw = None
+        self.__dict__.pop("unsupported_effect_set_version", None)
+        self.drw_resource_meta_raw = None
+        self.__dict__.pop("unsupported_drw_resource_meta_version", None)
         self.gd_locator_list_raw = None
-        (
-            self.magic,
-            self.number_of_models,
-            self.node_information_offset,
-            self.node_hierarchy_offset,
-            self.node_count,
-        ) = unpack("iiiiI", reader.read(20))
+        self.collision_mesh = None
+        self.occlusion_mesh = None
+        self.collision_obb_tree = None
+        self.physic_material = None
+        self.physic_inertia = None
+        self.physic_volume_raw = None
+        self.unknown_nodes = {}
+        self.locator_source_name = "CDrwLocatorList"
 
-        if self.magic != -981667554 or self.chunk_file_version != 1 or self.node_count < 1:
-            raise TypeError(
-                f"This is not a valid file. Magic: {self.magic}, NodeCount: {self.node_count}"
-            )
+    def _read_legacy_stream(self, reader) -> "DRS":
+        """Read legacy FourCC DRS container (magic 0x64727273 / 'drrs')."""
+        self.legacy_format = True
+        self.number_of_models = unpack("<I", reader.read(4))[0]
+        self.node_count = 1
+        while True:
+            hdr = reader.read(12)
+            if len(hdr) < 4:
+                break
+            fourcc = unpack("<I", hdr[:4])[0]
+            if fourcc == 0x454F462E:  # '.EOF'
+                break
+            if len(hdr) != 12:
+                raise EOFError("Truncated legacy DRS chunk header")
+            _, chunk_size, extra = unpack("<3I", hdr)
+            payload = reader.read(chunk_size)
+            if len(payload) != chunk_size:
+                raise EOFError(f"Truncated legacy DRS chunk 0x{fourcc:08X}")
+            stream = BytesIO(payload)
+            if fourcc == 0x6D657368:  # 'mesh'
+                self.cdsp_mesh_file = CDspMeshFile().read(stream)
+            elif fourcc == 0x6A6F696E:  # 'join'
+                self.cdsp_joint_map = CDspJointMap().read(stream)
+            elif fourcc == 0x67656F6D:  # 'geom'
+                if self.cgeo_mesh is None:
+                    self.cgeo_mesh = CGeoMesh().read(stream)
+                elif self.collision_mesh is None:
+                    self.collision_mesh = CGeoMesh().read(stream)
+            elif fourcc == 0x736B696E:  # 'skin'
+                self.csk_skin_info = CSkSkinInfo().read(stream)
+            elif fourcc == 0x736B656C:  # 'skel'
+                self.csk_skeleton = CSkSkeleton().read(stream)
+            elif fourcc == 0x6C6F6361:  # 'loca'
+                self.cdrw_locator_list = CDrwLocatorList().read(stream)
+            elif fourcc == 0x6D657461:  # 'meta'
+                if chunk_size >= 4:
+                    cls_id = unpack("<I", payload[:4])[0]
+                    self.drw_resource_meta = DrwResourceMeta(version=1, unknown=cls_id, hash="")
+            elif fourcc == 0x61736574:  # 'aset' (skipped by engine)
+                continue
+            else:
+                self.unknown_nodes[len(self.unknown_nodes) + 1] = (f"0x{fourcc:08X}", payload)
+        return self
 
-        # Read Node Informations
-        reader.seek(self.node_information_offset)
-        self.node_informations[0] = RootNodeInformation().read(reader)
-
+    def _read_stream(self, reader) -> "DRS":
+        # Reusing a parser must not retain nodes or locators from its last model.
+        self._reset_parsed_state()
         node_information_map = {
             -475734043: "animation_set_node",
             -1900395636: "cdsp_mesh_file_node",
@@ -147,17 +206,43 @@ class DRS(BaseContainer):
         }
         for attribute in node_information_map.values():
             setattr(self, attribute, None)
-            if hasattr(self, attribute.removesuffix('_node')):
-                setattr(self, attribute.removesuffix('_node'), None)
+            if hasattr(self, attribute.removesuffix("_node")):
+                setattr(self, attribute.removesuffix("_node"), None)
+
+        first_word_raw = reader.read(4)
+        if len(first_word_raw) != 4:
+            raise TypeError("Truncated DRS header")
+        self.magic = unpack("<i", first_word_raw)[0]
+        if (self.magic & 0xFFFFFFFF) == LEGACY_DRS_MAGIC:
+            return self._read_legacy_stream(reader)
+
+        rest = reader.read(16)
+        if len(rest) != 16:
+            raise TypeError("Truncated DRS header")
+        (
+            self.number_of_models,
+            self.node_information_offset,
+            self.node_hierarchy_offset,
+            self.node_count,
+        ) = unpack("<iiiI", rest)
+
+        if self.magic != -981667554 or self.chunk_file_version != 1 or self.node_count < 1:
+            raise TypeError(
+                f"This is not a valid file. Magic: {self.magic}, NodeCount: {self.node_count}"
+            )
+
+        # Read Node Informations
+        reader.seek(self.node_information_offset)
+        self.node_informations[0] = RootNodeInformation().read(reader)
 
         for _ in range(self.node_count - 1):
             node_info = NodeInformation().read(reader)
-            # Check if the node_info is in the node_information_map
             if node_info.magic in node_information_map:
-                setattr(self, node_information_map[node_info.magic], node_info)
-                self.node_informations.append(node_info)
-            else:
-                raise TypeError(f"Unknown Node: {node_info.magic}")
+                # Avoid letting a child node clobber a root node's slot reference.
+                parent = unpack("<i", pack("4b", *node_info.spacer[:4]))[0]
+                if parent == 0 or node_info.magic == 268607026:
+                    setattr(self, node_information_map[node_info.magic], node_info)
+            self.node_informations.append(node_info)
 
         # Read Node Hierarchy
         reader.seek(self.node_hierarchy_offset)
@@ -183,55 +268,86 @@ class DRS(BaseContainer):
 
         for _ in range(self.node_count - 1):
             node = Node().read(reader)
-            # Check if the node is in the node_map
+            if not 0 < node.info_index < self.node_count:
+                raise ValueError(f"DRS hierarchy references invalid node-info index {node.info_index}")
+            self.node_informations[node.info_index].node_name = node.name
             if node.name in node_map:
-                # collisionShape is a special case, as its first letter is lowercase
-                val = node_map[node.name]
-                if val == "collisionShape":
-                    val = "CollisionShape"
-                setattr(self, val, node)
-                self.nodes.append(node)
-            else:
-                raise TypeError(f"Unknown Node: {node.name}")
+                parent = self.parent_index(node.info_index)
+                if parent == 0 or (
+                    node.name == "collisionShape"
+                    and self.is_collision_primitive_child(node.info_index)
+                ):
+                    setattr(self, node_map[node.name], node)
+            self.nodes.append(node)
 
-        for node in self.nodes:
-            if not hasattr(node, "info_index"):
-                # Root Node has no info_index
-                continue
-
-            node_info = self.node_informations[node.info_index] # pylint: disable=E1101
+        for node in self.nodes[1:]:
+            node_info = self.node_informations[node.info_index]
             if node_info is None:
                 raise TypeError(f"Node {node.name} not found")
 
-            # The engine opens a path, not a globally unique "collisionShape" name.
-            # CGeoMesh and CGeoOBBTree children have different payload layouts.
-            if node.name == "collisionShape" and not self.is_collision_primitive_child(node.info_index):
+            # Optional zero-byte entries are present in shipped BF assets.
+            # Their offset can point at the next payload, not at an OBB header.
+            if node_info.node_size == 0:
+                continue
+
+            parent_idx = self.parent_index(node.info_index)
+            parent_magic = (
+                self.node_informations[parent_idx].magic
+                if 0 < parent_idx < len(self.node_informations)
+                else 0
+            )
+
+            # The engine opens a path, not a globally unique node name.
+            # Non-root children must never overwrite root-level blocks.
+            if parent_idx != 0:
+                reader.seek(node_info.offset)
+                if self.is_collision_primitive_child(node.info_index):
+                    self.collision_shape = CollisionShape().read(reader)
+                elif parent_magic == 100449016:  # CGeoMesh child
+                    if node.name == "occlusionShape" or node_info.magic == -280278797:
+                        self.occlusion_mesh = CGeoMesh().read(reader)
+                    elif node.name in ("collisionShape", "CGeoMesh") or node_info.magic == 268607026:
+                        self.collision_mesh = CGeoMesh().read(reader)
+                    else:
+                        self.unknown_nodes[node.info_index] = (node.name, reader.read(node_info.node_size))
+                elif parent_magic == -933519637:  # CGeoOBBTree child
+                    if node.name in ("collisionShape", "CGeoOBBTree") or node_info.magic == 268607026:
+                        self.collision_obb_tree = CGeoOBBTree().read(reader)
+                    else:
+                        self.unknown_nodes[node.info_index] = (node.name, reader.read(node_info.node_size))
+                else:
+                    self.unknown_nodes[node.info_index] = (node.name, reader.read(node_info.node_size))
                 continue
 
             reader.seek(node_info.offset)
-            # Optional zero-byte entries are present in shipped BF assets.
-            # Their offset can point at the next payload, not at an OBB header.
-            if node_info.node_size==0:continue
-            node_name = node_map.get(node.name, None).replace("_node", "")
-            if node_map is None:
-                raise TypeError(f"Node {node.name} not found in node_map")
-            # CollisionShape is a special case, as its first letter is lowercase
-            val = node.name
-            if val == "collisionShape":
-                val = "CollisionShape"
 
-            if val == "FxMaster":
+            if node.name == "FxMaster":
                 self.fx_master = FxMaster().read(reader)
                 continue
 
-            if val == "CGdLocatorList":
+            if node.name == "PhysicMaterial":
+                self.physic_material = CPhyMaterial().read(reader)
+                continue
+
+            if node.name == "PhysicInertia":
+                self.physic_inertia = CPhyInertia().read(reader)
+                continue
+
+            if node.name == "PhysicVolume":
+                payload = reader.read(node_info.node_size)
+                if len(payload) != node_info.node_size:
+                    raise ValueError("Truncated PhysicVolume payload")
+                self.physic_volume_raw = payload
+                continue
+
+            if node.name == "CGdLocatorList":
                 # Defer fallback selection until every modern node was read.
                 self.gd_locator_list_raw = reader.read(node_info.node_size)
                 if len(self.gd_locator_list_raw) != node_info.node_size:
-                    raise ValueError('Truncated CGdLocatorList payload')
+                    raise ValueError("Truncated CGdLocatorList payload")
                 continue
 
-            if val == "CDrwLocatorList":
+            if node.name == "CDrwLocatorList":
                 payload = reader.read(node_info.node_size)
                 stream = BytesIO(payload)
                 self.cdrw_locator_list = CDrwLocatorList().read(stream)
@@ -239,17 +355,49 @@ class DRS(BaseContainer):
                     raise ValueError("Unparsed bytes in CDrwLocatorList")
                 continue
 
-            if val=='EffectSet':
-                payload=reader.read(node_info.node_size)
-                version=unpack('<H',payload[:2])[0]
-                if version not in (10,11,12):
-                    self.effect_set_raw=payload
-                    self.unsupported_effect_set_version=version
+            if node.name == "EffectSet":
+                payload = reader.read(node_info.node_size)
+                version = unpack("<H", payload[:2])[0]
+                if version not in (10, 11, 12):
+                    self.effect_set_raw = payload
+                    self.unsupported_effect_set_version = version
                     continue
-                self.effect_set=EffectSet().read(BytesIO(payload))
+                self.effect_set = EffectSet().read(BytesIO(payload))
                 continue
 
-            setattr(self, node_name, globals()[val]().read(reader))
+            if node.name == "DrwResourceMeta":
+                payload = reader.read(node_info.node_size)
+                if len(payload) != node_info.node_size:
+                    raise ValueError("Truncated DrwResourceMeta payload")
+                version = unpack("<I", payload[:4])[0] if len(payload) >= 4 else -1
+                if version not in (0, 1):
+                    # Retail BattleForge.exe skips non-v1 DrwResourceMeta without failing.
+                    self.drw_resource_meta_raw = payload
+                    self.unsupported_drw_resource_meta_version = version
+                    self.drw_resource_meta = DrwResourceMeta(
+                        version=version, unknown=0, hash="", _opaque_raw=payload
+                    )
+                    continue
+                stream = BytesIO(payload)
+                meta = DrwResourceMeta().read(stream)
+                if version == 0 and stream.tell() < len(payload):
+                    meta._trailing_bytes = payload[stream.tell():]
+                self.drw_resource_meta = meta
+                continue
+
+            if node.name == "collisionShape":
+                # Root-level collisionShape without a CGeoPrimitiveContainer parent is not a primitive container child.
+                self.unknown_nodes[node.info_index] = (node.name, reader.read(node_info.node_size))
+                continue
+
+            attr = node_map.get(node.name)
+            if attr is None:
+                payload = reader.read(node_info.node_size)
+                self.unknown_nodes[node.info_index] = (node.name, payload)
+                continue
+
+            node_attr = attr.removesuffix("_node")
+            setattr(self, node_attr, globals()[node.name]().read(reader))
 
         self.locator_source_name = "CDrwLocatorList"
         if self.cdrw_locator_list is None and self.gd_locator_list_raw is not None:

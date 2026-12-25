@@ -64,7 +64,8 @@ deform rig, with vertex groups matching its bones.
 Open **Animation Set Editor → Skinning → Check Skin Weights**. Fix unweighted
 vertices, keep at most **four bone influences per vertex**, and normalize the
 weights. The result buttons select affected vertices for editing. Run the check
-again after making changes.
+again after making changes. Unused vertex groups are skipped automatically
+during export, so empty groups do not break bone indices.
 
 Before animating a new rig, set its deform bones to **Quaternion (WXYZ)** rotation.
 Animate the deform bones rather than moving the armature object or GameOrientation.

@@ -96,7 +96,7 @@ def preserve_opaque_nodes(raw,root):
     for index,(name,start,length) in entries.items():
         legacy_effect=(name=='EffectSet' and length>=2 and
             unpack_from('<H',source,start)[0] not in (10,11,12) and not root.get('EffectSetJSON'))
-        if not legacy_effect and (name not in ('CGdLocatorList','FxMaster') or name in present):continue
+        if not legacy_effect and (name not in ('CGdLocatorList','FxMaster','PhysicMaterial','PhysicInertia','PhysicVolume') or name in present):continue
         parent,_,children,flags=unpack_from('<4i',source,table+index*32+16)
         if parent!=0 or children!=0 or flags!=0:
             raise ValueError(f'Cannot safely preserve this {name} hierarchy; export is stopped')

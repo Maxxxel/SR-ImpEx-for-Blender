@@ -13,13 +13,13 @@ Stores the **bone hierarchy** (skeleton) used for animating skinned meshes. It d
 
 | Field             | Type                | Description                                                                                                                                                              |
 | :---------------- | :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `magic`           | `int32`             | Internal block identifier, should be `1558308612`.                                                                                                                        |
-| `version`         | `int32`             | Format version, typically `3`.                                                                                                                                            |
-| `bone_matrix_count` | `int32`             | Number of entries in `bone_matrices`. Should match `bone_count`.                                                                                                           |
+| `magic`           | `uint32`            | Internal block identifier `1558308612` (`0x5CE1E704`).                                                                                                                  |
+| `version`         | `uint32`            | Format version (`1`, `2`, or `3`; typically `3`). Version `1` stores joint metadata words before/after the 4 `Vector3` rows; version `3` appends `super_parent`.        |
+| `bone_matrix_count` | `uint32`          | Number of entries in `bone_matrices`. Must match `bone_count`.                                                                                                           |
 | `bone_matrices`   | `List[BoneMatrix]` | Bind pose transformation data for each bone, **ordered sequentially by bone `identifier`** (0, 1, 2...). See [BoneMatrix](#bonematrix).                                     |
-| `bone_count`      | `int32`             | Total number of bones in the skeleton.                                                                                                                                     |
-| `bones`           | `List[Bone]`        | The list defining each bone's properties and hierarchy. **Note:** This list is **ordered by `Bone.version`**, *not* necessarily by bone `identifier`. See [Bone](#bone). |
-| `super_parent`    | `Matrix4x4`         | Root transformation matrix, usually identity. See [Matrix4x4](../drs/common.md#matrix4x4).                                                                                  |
+| `bone_count`      | `uint32`            | Total number of bones in the skeleton.                                                                                                                                     |
+| `bones`           | `List[Bone]`        | The list defining each bone's properties and hierarchy. **Note:** This list is **ordered by `Bone.version` (uint32 joint key)**, *not* necessarily by bone `identifier`. See [Bone](#bone). |
+| `super_parent`    | `Matrix4x4`         | **Present only when `version == 3`** (identity matrix in versions `1` and `2`). See [Matrix4x4](../drs/common.md#matrix4x4).                                             |
 
 ---
 ## BoneMatrix<a id="bonematrix"></a>
@@ -42,10 +42,9 @@ A helper structure within `BoneMatrix`. The `parent` field is key for linking wi
 
 **Specific `parent` field usage within `BoneMatrix.bone_vertices`:**
 
-* `bone_vertices[0].parent`: Stores the **`identifier`** of this bone's **parent bone** in the hierarchy. For the root bone (identifier 0), this value is `-1`. This directly links a bone back to its parent.
-* `bone_vertices[1].parent`: Stores the **`identifier`** of the **bone itself**. This acts as a self-reference.
-* `bone_vertices[2].parent`: Hardcoded to `0` during export (`create_skeleton`). Its specific use in-game is unclear.
-* `bone_vertices[3].parent`: Hardcoded to `0` during export (`create_skeleton`). Its specific use in-game is unclear.
+* `bone_vertices[0].parent`: Stores the **`identifier`** of this bone's **parent bone** in the hierarchy (`-1` for a root bone; multiple roots are allowed).
+* `bone_vertices[1].parent`: Stores the **reverse index into the sorted `bones[]` metadata array** (`bones[reverse].identifier == joint_index`), *not* the joint's own sequential `identifier`.
+* `bone_vertices[2].parent` & `bone_vertices[3].parent`: Preserved raw auxiliary words (default `0` on fresh exports).
 
 ---
 ## Bone<a id="bone"></a>
@@ -78,14 +77,14 @@ Defines a single bone in the skeleton hierarchy. Remember this list is ordered b
 | Rule                                    | Why                                                          |
 | :-------------------------------------- | :----------------------------------------------------------- |
 | `magic == 1558308612`                   | Confirms block type.                                         |
-| `version == 3`                          | Ensures expected format.                                     |
+| `version in (1, 2, 3)`                  | Supported engine skeleton layouts.                           |
 | `bone_matrix_count == bone_count`       | Each bone needs matrix data.                                 |
 | `bone_count == len(bones)`              | Bone array must match its count.                             |
 | Bone `identifier` values are unique and sequential (0 to `bone_count`-1) | Required for consistent indexing by other systems.           |
 | Child indices in `Bone.children` are valid bone `identifier` values | Prevents broken hierarchy links.                             |
-| `BoneVertex[0].parent` index is valid (`-1` or 0 to `bone_count`-1) | Ensures correct parent linking.                              |
-| `BoneVertex[1].parent == Bone.identifier` | Consistency check for self-reference.                        |
-| Bone names are unique and <= 63 chars     | Ensures correct mapping and avoids engine/tool limitations. |
+| `BoneVertex[0].parent` index is valid (`-1` or `< joint_index`) | Parents must precede children (or be `-1` for a root).       |
+| `bones[BoneVertex[1].parent].identifier == joint_index` | Reverse link from matrix entry to sorted metadata entry.     |
+| Binary bone names are full length-prefixed UTF-8 bytes | Blender UI truncates display aliases to 63 bytes while preserving the original binary name. |
 
 ---
 ## Cross-References
@@ -96,6 +95,6 @@ Defines a single bone in the skeleton hierarchy. Remember this list is ordered b
 
 ---
 ## Nice to know
-- **Magic Value:** `CSkSkeleton = -2110567991` (0x823299C9). See [Glossary → MagicValues](../glossary.md#magicvalues).
-- **Node Name:** The node is typically named `csk_skeleton` in the hierarchy during export.
+- **Magic Value:** `CSkSkeleton = -2110567991` (`0x823349C9`). See [Glossary → MagicValues](../glossary.md#magicvalues).
+- **Node Name:** The node is named `CSkSkeleton` in the DRS hierarchy.
 - **Ordering Difference:** Be aware that the `bones` list is sorted by `version`, while `bone_matrices` are indexed by the sequential `identifier`. This means `bones[i].identifier` does not necessarily equal `i`.

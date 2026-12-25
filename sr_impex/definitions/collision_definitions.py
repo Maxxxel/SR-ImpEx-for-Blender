@@ -142,28 +142,38 @@ class CollisionShape:
     cylinders: List[CylinderShape] = field(default_factory=list)
 
     def read(self, file: BinaryIO) -> "CollisionShape":
-        self.version = unpack("B", file.read(1))[0]
-        self.box_count = unpack("I", file.read(4))[0]
+        ver_raw = file.read(1)
+        if len(ver_raw) != 1:
+            raise EOFError("Truncated CollisionShape version")
+        self.version = unpack("<B", ver_raw)[0]
+        if self.version != 1:
+            raise ValueError(f"Unsupported CollisionShape version {self.version}; expected 1")
+        self.box_count = unpack("<I", file.read(4))[0]
         self.boxes = [BoxShape().read(file) for _ in range(self.box_count)]
-        self.sphere_count = unpack("I", file.read(4))[0]
+        self.sphere_count = unpack("<I", file.read(4))[0]
         self.spheres = [SphereShape().read(file) for _ in range(self.sphere_count)]
-        self.cylinder_count = unpack("I", file.read(4))[0]
+        self.cylinder_count = unpack("<I", file.read(4))[0]
         self.cylinders = [
             CylinderShape().read(file) for _ in range(self.cylinder_count)
         ]
         return self
 
     def write(self, file: BinaryIO) -> None:
-        file.write(pack("B", self.version))
-        file.write(pack("I", self.box_count))
+        if self.version != 1:
+            raise ValueError(f"Unsupported CollisionShape version {self.version}; expected 1")
+        self.box_count = len(self.boxes)
+        self.sphere_count = len(self.spheres)
+        self.cylinder_count = len(self.cylinders)
+        file.write(pack("<B", self.version))
+        file.write(pack("<I", self.box_count))
         for box in self.boxes:
             box.write(file)
 
-        file.write(pack("I", self.sphere_count))
+        file.write(pack("<I", self.sphere_count))
         for sphere in self.spheres:
             sphere.write(file)
 
-        file.write(pack("I", self.cylinder_count))
+        file.write(pack("<I", self.cylinder_count))
         for cylinder in self.cylinders:
             cylinder.write(file)
 

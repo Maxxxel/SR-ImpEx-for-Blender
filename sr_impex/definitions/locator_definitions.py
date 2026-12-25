@@ -95,7 +95,7 @@ class CDrwLocatorList:
         if self.version not in (1, 2, 3, 4, 5):
             raise ValueError(f"Unsupported locator list magic/version: {self.magic:#x}/{self.version}")
         self.length = len(self.slocators)
-        file.write(pack("iii", self.magic, self.version, self.length))
+        file.write(pack("<iiI", self.magic, self.version, self.length))
         for locator in self.slocators:
             locator.write(file, self.version)
 

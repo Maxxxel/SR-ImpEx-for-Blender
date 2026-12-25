@@ -96,7 +96,9 @@ unchanged global game assets remain references. See
 
     **Advanced SKA Data** contains text events and target IDs whose authoring
     workflow is not fully established. Keep imported values unless deliberately
-    testing them. Blender does not execute those game events.
+    testing them. Blender does not execute those game events. Older SKA clip
+    versions, legacy resource headers, and extra physics or sub-mesh blocks in
+    imported game files are read cleanly without crashing import.
 
     Bake control-rig, constraint and NLA motion onto deform bones before export.
     Check the exported SKA by importing it again.

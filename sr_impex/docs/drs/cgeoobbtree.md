@@ -18,12 +18,12 @@ Stores an **oriented bounding box hierarchy** (flat array of nodes) plus a compa
 
 | Field              | Type   | Default | Description |
 |-------------------:|-------:|:-------:|-------------|
-| `magic`            | `int32` | 1845540702 | Block signature (not NodeInformation.magic). |
-| `version`          | `int32` | 3 | Current layout version. |
-| `matrix_count`     | `int32` | – | Number of OBB nodes. |
+| `magic`            | `uint32` | 1845540702 | Block signature (`0x6E00B75E`, not `NodeInformation.magic`). |
+| `version`          | `uint32` | 3 | Layout version (`1`, `2`, or `3`; current exports write `3`). |
+| `matrix_count`     | `uint32` | – | Number of OBB nodes (v3; fixed 64-node heap in v1/v2). |
 | `obb_nodes`        | `array` | – | `matrix_count` × [OBBNode](#obbnode). |
-| `triangle_count`   | `int32` | – | Number of triangles referenced by the tree. |
-| `faces`            | `array` | – | `triangle_count` × `Face` (3×`uint16` indices). See [Face](../drs/common.md#face-struct). |
+| `triangle_count`   | `uint32` | – | Number of triangles referenced by the tree (absent in v1). |
+| `faces`            | `array` | – | `triangle_count` × `Face` (v3: 6 bytes each; v2: 16-byte legacy triangle records). See [Face](../drs/common.md#face-struct). |
 
 > Nodes are stored **contiguously**; parent/child relations are via indices into this array. Faces form one **global** list shared by all leaves. See shared structs in [Common](../drs/common.md).
 
@@ -89,7 +89,8 @@ Stores an **oriented bounding box hierarchy** (flat array of nodes) plus a compa
 
 ## Known Variants / Game Differences
 
-- Legacy data may have looser OBBs from older fitting routines; the block layout itself remains the same.
+- **Versions 1 and 2 (legacy fixed heap):** Store a fixed 64-node (`4096`-byte) implicit binary heap (`children = 2*i+1, 2*i+2` when occupied) instead of `matrix_count`; version 1 omits triangles, while version 2 appends `triangle_count` 16-byte triangle records (face indices at bytes `8..14`). Unmodified legacy trees round-trip losslessly; edited trees export as version 3.
+- **Child path `CGeoOBBTree/collisionShape`:** Some assets attach a separate collision OBB tree as a child of the root `CGeoOBBTree`; it does not overwrite the root tree.
 
 ---
 
